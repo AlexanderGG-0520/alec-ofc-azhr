@@ -185,3 +185,23 @@ every payload or a stable transaction across separate IPC calls. Extra
 update content remains unsupported. Existing installed-only AM semantics,
 DLC precedence and savestate limitations remain. Real IPC and archive
 fixtures and full builds still require validation. AI-assisted changes.
+
+
+## Stage 4a — Qt discovery and format display
+
+Expose actual TAR-backed container type through AppLoader::IsFileBundle and
+the shared format-label helper. Preserve ordinary and Z3DS labels; display
+NCSD (Bundle) or NCCH (Bundle) regardless of member compression. Require a
+TAR-backed loader for .bcci/.bcxi, not just a matching raw ROM header.
+Reject whole-bundle compression/decompression. Add both extensions to the
+Qt game list and shared open dialog; use the same case-insensitive list
+for drag/drop while retaining legacy .bin. Display the format in the
+game list and per-title settings, and update unsupported-format help
+without advertising .bcia installation.
+
+Preserve existing SMDH/installed-update icon selection; do not load or
+hash bundled updates while scanning the library. A displayed bundle is
+not proof that dependencies have passed boot verification. Android, file
+associations, creation/extraction, preboot bundled-update metadata, real
+Qt UI tests and full builds remain pending. Synthetic format-label tests
+added, not executed. AI-assisted changes.
