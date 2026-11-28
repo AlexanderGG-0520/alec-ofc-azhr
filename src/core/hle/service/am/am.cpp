@@ -1870,10 +1870,10 @@ void Module::Interface::GetNumPrograms(Kernel::HLERequestContext& ctx) {
             return;
         }
 
-        std::scoped_lock lock(am->am_lists_mutex);
+        const auto titles = am->GetVisibleProgramList(static_cast<FS::MediaType>(media_type));
         IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
         rb.Push(ResultSuccess);
-        rb.Push<u32>(static_cast<u32>(am->am_title_list[media_type].size()));
+        rb.Push<u32>(static_cast<u32>(titles.size()));
     }
 }
 
@@ -2342,16 +2342,58 @@ void Module::Interface::GetProgramList(Kernel::HLERequestContext& ctx) {
             return;
         }
 
-        std::scoped_lock lock(am->am_lists_mutex);
-        u32 media_count = static_cast<u32>(am->am_title_list[media_type].size());
-        u32 copied = std::min(media_count, count);
+        const auto titles = am->GetVisibleProgramList(static_cast<FS::MediaType>(media_type));
+        const auto copied = static_cast<u32>(std::min<std::size_t>(
+            {titles.size(), count, title_ids_output.GetSize() / sizeof(u64_le)}));
 
-        title_ids_output.Write(am->am_title_list[media_type].data(), 0, copied * sizeof(u64));
+        if (copied != 0) {
+            title_ids_output.Write(titles.data(), 0, copied * sizeof(u64_le));
+        }
 
         IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
         rb.Push(ResultSuccess);
         rb.Push(copied);
     }
+}
+
+std::vector<u64_le> Module::GetVisibleProgramList(FS::MediaType media_type) {
+    const auto index = static_cast<u32>(media_type);
+    if (index >= am_title_list.size()) {
+        return {};
+    }
+    // Use the same lock order as Module::serialize: installed list, then bundle.
+    std::scoped_lock list_lock(am_lists_mutex);
+    auto titles = am_title_list[index];
+    if (media_type != FS::MediaType::SDMC) {
+        return titles;
+    }
+
+    std::scoped_lock bundle_lock(boot_bundle_mutex);
+    if (!boot_bundle_catalog) {
+        return titles;
+    }
+    if (boot_bundle_title_id &&
+        boot_bundle_catalog->HasVerifiedUpdateRights(boot_bundle_title_id, 0)) {
+        AppendBootBundleTitle(titles, boot_bundle_title_id);
+    }
+    if (UsesBootBundleDLCLocked(media_type, boot_bundle_dlc_id)) {
+        const auto contents = boot_bundle_catalog->GetVerifiedDLCContents(boot_bundle_dlc_id);
+        if (contents && std::any_of(contents->begin(), contents->end(), [](const auto& entry) {
+                return entry.owned && entry.present;
+            })) {
+            AppendBootBundleTitle(titles, boot_bundle_dlc_id);
+        }
+    }
+    return titles;
+}
+
+std::optional<bool> Module::GetBootBundleUpdateRights(u64 title_id, u32 content_index) {
+    std::scoped_lock lock(boot_bundle_mutex);
+    if (!boot_bundle_catalog ||
+        !IsBootBundleUpdateRequest(boot_bundle_title_id, title_id, FS::MediaType::SDMC, 0)) {
+        return std::nullopt;
+    }
+    return boot_bundle_catalog->HasVerifiedUpdateRights(title_id, content_index);
 }
 
 void Module::SetBootBundleUpdate(std::shared_ptr<BundleCIAHandler> catalog, u64 title_id,
@@ -2721,6 +2763,29 @@ void Module::Interface::GetProductCode(Kernel::HLERequestContext& ctx) {
     std::string path = GetTitleContentPath(media_type, title_id);
 
     LOG_DEBUG(Service_AM, "title_id={:016X}", title_id);
+
+    if (am->GetBootBundleUpdateMetadata(media_type, title_id)) {
+        auto content = am->OpenBootBundleUpdate(media_type, title_id, 0);
+        if (!content || !content->IsOpen() || !content->IsGood()) {
+            IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+            rb.Push(Result(ErrorDescription::NotFound, ErrorModule::AM, ErrorSummary::InvalidState,
+                           ErrorLevel::Permanent));
+            return;
+        }
+        FileSys::NCCHContainer ncch(std::move(content), path);
+        if (ncch.LoadHeader() != Loader::ResultStatus::Success) {
+            IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+            rb.Push(Result(ErrorDescription::NotFound, ErrorModule::AM, ErrorSummary::InvalidState,
+                           ErrorLevel::Permanent));
+            return;
+        }
+        std::array<u8, 0x10> product_code{};
+        std::memcpy(product_code.data(), ncch.ncch_header.product_code, product_code.size());
+        IPC::RequestBuilder rb = rp.MakeBuilder(5, 0);
+        rb.Push(ResultSuccess);
+        rb.PushRaw(product_code);
+        return;
+    }
 
     if (!FileUtil::Exists(path)) {
         IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
@@ -3687,6 +3752,13 @@ void Module::Interface::CheckContentRights(Kernel::HLERequestContext& ctx) {
     u64 tid = rp.Pop<u64>();
     u16 content_index = rp.Pop<u16>();
 
+    if (const auto owned = am->GetBootBundleUpdateRights(tid, content_index)) {
+        IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
+        rb.Push(ResultSuccess);
+        rb.Push(*owned);
+        return;
+    }
+
     if (const auto bundle = am->GetBootBundleDLCContents(FS::MediaType::SDMC, tid)) {
         const bool owned = std::any_of(bundle->begin(), bundle->end(),
             [content_index](const auto& entry) {
@@ -3720,6 +3792,13 @@ void Module::Interface::CheckContentRightsIgnorePlatform(Kernel::HLERequestConte
     IPC::RequestParser rp(ctx);
     u64 tid = rp.Pop<u64>();
     u16 content_index = rp.Pop<u16>();
+
+    if (const auto owned = am->GetBootBundleUpdateRights(tid, content_index)) {
+        IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
+        rb.Push(ResultSuccess);
+        rb.Push(*owned);
+        return;
+    }
 
     if (const auto bundle = am->GetBootBundleDLCContents(FS::MediaType::SDMC, tid)) {
         const bool owned = std::any_of(bundle->begin(), bundle->end(),
