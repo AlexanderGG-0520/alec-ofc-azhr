@@ -1,6 +1,6 @@
 // Copyright 2017-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #include <algorithm>
 #include <chrono>
@@ -98,6 +98,7 @@ void PerfStats::EndSystemFrame() {
             std::chrono::duration<double, std::milli>(frame_time).count();
     }
     accumulated_frametime += frame_time;
+    last_system_frame_time = frame_time;
     system_frames += 1;
 
     // TODO: Track previous frame times in a less stupid way. -OS
@@ -124,6 +125,11 @@ double PerfStats::GetMeanFrametime() const {
     const double sum = std::accumulate(perf_history.begin() + IgnoreFrames,
                                        perf_history.begin() + current_index, 0.0);
     return sum / static_cast<double>(current_index - IgnoreFrames);
+}
+
+PerfStats::Clock::duration PerfStats::GetLastSystemFrameTime() const {
+    std::scoped_lock lock{object_mutex};
+    return last_system_frame_time;
 }
 
 PerfStats::Results PerfStats::GetAndResetStats(microseconds current_system_time_us) {

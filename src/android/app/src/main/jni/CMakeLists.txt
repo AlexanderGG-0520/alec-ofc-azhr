@@ -28,12 +28,14 @@ add_library(citra-android SHARED
     native.cpp
     ndk_motion.cpp
     ndk_motion.h
+    performance_hint.cpp
+    performance_hint.h
     system_save_game.cpp
     native_log.cpp
 )
 
 target_link_libraries(citra-android PRIVATE audio_core citra_common citra_core input_common network)
-target_link_libraries(citra-android PRIVATE android camera2ndk inih jnigraphics log mediandk yuv)
+target_link_libraries(citra-android PRIVATE android camera2ndk inih jnigraphics log mediandk yuv ${CMAKE_DL_LIBS})
 
 if (ENABLE_OPENGL)
     target_sources(citra-android PRIVATE
