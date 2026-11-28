@@ -15,6 +15,8 @@ class UDPServer {
 public:
     explicit UDPServer(std::function<void(std::unique_ptr<Packet>)> new_request_callback);
     ~UDPServer();
+    // Stop receiving before joining the RPC worker; keep reply callbacks alive.
+    void StopReceiving();
 
 private:
     class Impl;
