@@ -6,9 +6,10 @@
 #include <utility>
 #include <cryptopp/sha.h>
 #include "common/alignment.h"
-#include "common/file_util.h"
 #include "common/file_derived.h"
+#include "common/file_util.h"
 #include "common/logging/log.h"
+#include "common/tar_file.h"
 #include "core/file_sys/cia_container.h"
 #include "core/file_sys/file_backend.h"
 #include "core/loader/loader.h"
@@ -157,7 +158,8 @@ std::unique_ptr<FileUtil::IOFileBase> CIAContainer::OpenBundleContent(u16 index)
             if (content.index == index) {
                 auto copy = bundle_file->OpenCopy();
                 if (copy && copy->IsOpen() && copy->IsGood()) {
-                    auto result = std::make_unique<FileUtil::SubIOFile>(
+                    // Preserve read-only behavior even over a compressed member.
+                    auto result = std::make_unique<FileUtil::TarIOFile>(
                         std::move(copy), static_cast<std::size_t>(content.offset),
                         static_cast<std::size_t>(content.size));
                     if (result->IsOpen() && result->IsGood()) {
