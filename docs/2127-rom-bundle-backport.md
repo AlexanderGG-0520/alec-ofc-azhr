@@ -50,3 +50,25 @@ Existing Z3DS decoder and ticket parser remain dependencies; their full
 malformed-input audit, actual CIA/ZCIA fixtures, read-only nested IO/serialization,
 signature and permission checks, and build/test execution remain pending.
 AI-assisted implementation.
+
+
+## Stage 3b — session-local dependency catalog
+
+Introduce an isolated BundleCIAHandler. RegisterBundle takes the outer archive
+path and a caller-supplied base application title ID. Only one visible main ROM,
+optional metadata, and CIA/ZCIA members are allowed. The catalog accepts only
+SDMC updates/DLC matching the base application's low title word; duplicate
+titles, unrelated/system titles, invalid archives and updates without content
+index zero are rejected. Registration builds a temporary map and publishes it
+only on complete success; a failed registration leaves the catalog empty.
+Lookup uses the actual content index from stage 3a and returns read-only handles.
+
+This is not a live AM module or an entitlement/authorization check. The caller
+must establish the base title ID from the selected ROM, validate authenticity
+and access rights as required, and bind the catalog to the emulation session in
+stage 3c. No guest-facing ticket API, installed title changes, persistent
+registration, or boot behavior changes. Raw content must not be exposed to the
+guest until those checks are in place. Stage 2 still rejects dependency bundles.
+Synthetic policy/catalog tests added; full build, valid real archives, malformed
+registration rollback, lifecycle/serialization and access-control tests pending.
+AI-assisted implementation.
