@@ -16,6 +16,9 @@ import org.citra.citra_emu.features.settings.model.AbstractSetting
 import org.citra.citra_emu.features.settings.model.ActiveSettingValues
 import org.citra.citra_emu.features.settings.model.BooleanSetting
 import org.citra.citra_emu.features.settings.model.FloatSetting
+import org.citra.citra_emu.features.settings.model.GameConfigIni
+import org.citra.citra_emu.features.settings.model.GameConfigTitle
+import org.citra.citra_emu.features.settings.model.GameSettingsEditSession
 import org.citra.citra_emu.features.settings.model.IntListSetting
 import org.citra.citra_emu.features.settings.model.IntSetting
 import org.citra.citra_emu.features.settings.model.ScaledFloatSetting
@@ -107,6 +110,78 @@ object SettingsFile {
         }
     }
 
+    private fun customDirectory(create: Boolean): DocumentFile? {
+        val root = DocumentFile.fromTreeUri(CitraApplication.appContext, Uri.parse(userDirectory))
+            ?: throw IOException("User directory unavailable")
+        val config = root.findFile("config")?.takeIf { it.isDirectory }
+            ?: throw IOException("Config directory unavailable")
+        val existing = config.findFile("custom")
+        if (existing != null) {
+            if (!existing.isDirectory) throw IOException("Custom config path is not a directory")
+            return existing
+        }
+        if (!create) return null
+        return config.createDirectory("custom")?.takeIf { it.name == "custom" && it.isDirectory }
+            ?: throw IOException("Unable to create custom config directory")
+    }
+
+    private fun readText(file: DocumentFile): String {
+        if (!file.isFile) throw IOException("Config path is not a file")
+        return CitraApplication.appContext.contentResolver.openInputStream(file.uri)
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            ?: throw IOException("Unable to read config")
+    }
+
+    @Synchronized
+    fun openGameEditor(gameId: String, view: SettingsActivityView): GameSettingsEditSession? {
+        return try {
+            val id = requireNotNull(GameConfigTitle.normalize(gameId)) { "Invalid title ID" }
+            val global = GameConfigIni.parse(readText(getSettingsFile(FILE_NAME_CONFIG)))
+            val file = customDirectory(false)?.findFile("$id.ini")
+            val custom = GameConfigIni.parse(file?.let(::readText).orEmpty())
+            GameSettingsEditSession(id, global, custom)
+        } catch (e: Exception) {
+            Log.error("[SettingsFile] Unable to open per-game config: " + e.message)
+            view.onSettingsFileNotFound()
+            null
+        }
+    }
+
+    /** Merge explicit edits into the latest per-title file, never config.ini. */
+    @Synchronized
+    fun saveGameEdits(session: GameSettingsEditSession, view: SettingsActivityView): Boolean {
+        val changes = session.pendingChanges()
+        if (changes.isEmpty()) return true
+        return try {
+            val id = requireNotNull(GameConfigTitle.normalize(session.titleId))
+            val name = "$id.ini"
+            val existing = customDirectory(false)?.findFile(name)
+            val current = GameConfigIni.parse(existing?.let(::readText).orEmpty())
+            val content = current.withChanges(changes)
+            val updated = GameConfigIni.parse(content)
+            if (existing == null && changes.values.all { it == null }) {
+                session.saved(updated)
+                return true
+            }
+            val file = existing ?: customDirectory(true)?.createFile("application/octet-stream", name)
+                ?: throw IOException("Unable to create per-game config")
+            if (file.name != name || !file.isFile) throw IOException("Unexpected per-game filename")
+            val resolver = CitraApplication.appContext.contentResolver
+            val output = resolver.openOutputStream(file.uri, "wt")
+                ?: throw IOException("Unable to write per-game config")
+            output.bufferedWriter(Charsets.UTF_8).use { it.write(content) }
+            session.saved(updated)
+            true
+        } catch (e: Exception) {
+            Log.error("[SettingsFile] Unable to save per-game config: " + e.message)
+            view.showToastMessage(
+                CitraApplication.appContext.getString(R.string.error_saving, session.titleId, e.message),
+                false
+            )
+            false
+        }
+    }
+
     /** Parse without changing the active settings or legacy enum accessors. */
     fun readValues(ini: DocumentFile, view: SettingsActivityView? = null): SettingValues? =
         parseFile(ini, false, view)?.values
@@ -126,7 +201,8 @@ object SettingsFile {
         isCustomGame: Boolean,
         view: SettingsActivityView?
     ): HashMap<String, SettingSection?> {
-        val parsed = parseFile(ini, isCustomGame, view) ?: return SettingsSectionMap()
+        require(!isCustomGame) { "Use openGameEditor for per-title settings" }
+        val parsed = parseFile(ini, false, view) ?: return SettingsSectionMap()
         // Legacy callers still explicitly publish after a successful read.
         for ((section, binding) in parsed.pending) {
             binding.apply(parsed.values, section)
@@ -183,19 +259,6 @@ object SettingsFile {
         readFile(getSettingsFile(fileName), false, view)
 
     fun readFile(fileName: String): HashMap<String, SettingSection?> = readFile(fileName, null)
-
-    /**
-     * Reads a given .ini file from disk and returns it as a HashMap of SettingSections, themselves
-     * effectively a HashMap of key/value settings. If unsuccessful, outputs an error telling why it
-     * failed.
-     *
-     * @param gameId the id of the game to load it's settings.
-     * @param view   The current view.
-     */
-    fun readCustomGameSettings(
-        gameId: String,
-        view: SettingsActivityView?
-    ): HashMap<String, SettingSection?> = readFile(getCustomGameSettingsFile(gameId), true, view)
 
     /**
      * Saves a Settings HashMap to a given .ini file on disk. If unsuccessful, outputs an error
@@ -270,12 +333,6 @@ object SettingsFile {
         val root = DocumentFile.fromTreeUri(CitraApplication.appContext, Uri.parse(userDirectory))
         val configDirectory = root!!.findFile("config")
         return configDirectory!!.findFile("$fileName.ini")!!
-    }
-
-    private fun getCustomGameSettingsFile(gameId: String): DocumentFile {
-        val root = DocumentFile.fromTreeUri(CitraApplication.appContext, Uri.parse(userDirectory))
-        val configDirectory = root!!.findFile("GameSettings")
-        return configDirectory!!.findFile("$gameId.ini")!!
     }
 
     private fun sectionFromLine(line: String, isCustomGame: Boolean): SettingSection {
