@@ -292,6 +292,11 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
     if (is_loaded)
         return ResultStatus::ErrorAlreadyLoaded;
 
+    boot_bundle_catalog.reset();
+    boot_bundle_base_id = 0;
+    boot_bundle_update_id = 0;
+    boot_bundle_dlc_id = 0;
+
     ResultStatus result = base_ncch.Load();
     if (result != ResultStatus::Success)
         return result;
@@ -401,14 +406,55 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
         return result;
 
     if (am && (using_bundled_update || bundled_dlc_id)) {
-        am->SetBootBundleUpdate(std::move(bundle_dependencies),
-                               using_bundled_update ? update_tid : 0, bundled_dlc_id);
+        boot_bundle_catalog = std::move(bundle_dependencies);
+        boot_bundle_base_id = ncch_program_id;
+        boot_bundle_update_id = using_bundled_update ? update_tid : 0;
+        boot_bundle_dlc_id = bundled_dlc_id;
+        am->SetBootBundleUpdate(boot_bundle_catalog, boot_bundle_update_id, boot_bundle_dlc_id);
     }
     system.ArchiveManager().RegisterSelfNCCH(*this);
 
     ParseRegionLockoutInfo(ncch_program_id);
 
     return ResultStatus::Success;
+}
+
+bool AppLoader_NCCH::RestoreHostResources() {
+    if (!boot_bundle_catalog) {
+        return true;
+    }
+    auto am = Service::AM::GetModule(system);
+    if (!am) {
+        return false;
+    }
+    am->SetBootBundleUpdate(nullptr, 0);
+
+    u64 base_id = 0;
+    if (!is_loaded || !base_ncch.IsFileBundle() ||
+        ReadProgramId(base_id) != ResultStatus::Success ||
+        base_id != boot_bundle_base_id ||
+        !Service::AM::IsValidBootBundleSelection(base_id, boot_bundle_update_id,
+                                                  boot_bundle_dlc_id)) {
+        LOG_ERROR(Loader, "Cannot restore bundle resources for a different boot title");
+        return false;
+    }
+
+    // The retained catalog owns bounded host-file handles. Revalidate the
+    // exact update used for boot, not whichever installed title exists now.
+    if (boot_bundle_update_id) {
+        auto content = boot_bundle_catalog->OpenVerifiedUpdate(boot_bundle_update_id);
+        if (!content || !content->IsOpen() || !content->IsGood()) {
+            LOG_ERROR(Loader, "Cannot restore verified bundled update");
+            return false;
+        }
+    }
+    if (boot_bundle_dlc_id &&
+        !boot_bundle_catalog->GetVerifiedDLCContents(boot_bundle_dlc_id)) {
+        LOG_ERROR(Loader, "Cannot restore verified bundled DLC metadata");
+        return false;
+    }
+    am->SetBootBundleUpdate(boot_bundle_catalog, boot_bundle_update_id, boot_bundle_dlc_id);
+    return true;
 }
 
 ResultStatus AppLoader_NCCH::IsExecutable(bool& out_executable) {
