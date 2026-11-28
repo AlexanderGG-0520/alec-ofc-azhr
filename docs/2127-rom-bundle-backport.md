@@ -253,3 +253,28 @@ successful titles remain after failure, and existing CIAFile cleanup behavior
 applies to a failed member. No protection from concurrent host-file mutation,
 Android picker work, or GUI creation/extraction yet. Shape tests added;
 signed fixtures and full builds/install tests pending. AI-assisted changes.
+
+
+## Stage 4b-3 — Qt create/extract tools
+
+Add Tools > Create ROM Bundle and Extract ROM Bundle. Select one executable
+ROM with optional CIA dependencies, or CIA/ZCIA files only. Infer .bcci,
+.bcxi or .bcia from the member shape and enforce the matching output suffix.
+Generate portable member names (game.* and content-N.*), preserving input
+bytes and compressed members. Validate bounded CIA layout, duplicate/title
+relationships, ROM type/executable status and conservative BCIA install
+structure before writing. No signatures are bypassed: creation is structural
+validation, while authorization remains the responsibility of boot/install.
+Extraction verifies the archive member shape and suffix, then extracts to a
+new <bundle-name>-extracted directory under the chosen parent. Neither
+operation overwrites existing files. A modal, cancellable progress dialog
+uses a worker with value captures and atomics; wait for the worker before
+leaving the operation and refuse window close/boot/install while active.
+
+Creation/extraction are desktop Qt only; no Android SAF, metadata generation,
+dependency signature preview, compression conversion, or transactional
+installation. Validation cannot guarantee boot/install success and assumes
+sources are not concurrently modified. Source validation may take time
+between cancellation checks; existing unrelated background compression jobs
+are not globally coordinated. Classifier regression tests added; full
+compile, Qt manual workflow and signed fixture tests pending. AI-assisted.
