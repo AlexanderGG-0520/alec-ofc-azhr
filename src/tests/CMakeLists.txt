@@ -76,6 +76,8 @@ endif()
 
 add_test(NAME tests COMMAND tests)
 add_test(NAME rom-bundle-regression COMMAND tests "[tar]")
+add_test(NAME graphics-regression COMMAND tests "[msaa]")
+add_test(NAME savestate-rpc-regression COMMAND tests "[rpc][savestate]")
 if(NOT ANDROID AND (CMAKE_SYSTEM_NAME STREQUAL CMAKE_HOST_SYSTEM_NAME))
     catch_discover_tests(tests)
 endif()
