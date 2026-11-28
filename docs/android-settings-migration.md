@@ -83,3 +83,22 @@ No new JNI default registration, Kotlin game editor or persistence yet.
 The native reload remains on the existing JNI path; complete runtime thread-safety
 and Android device regression require testing. Added pure C++ parser/path/frame
 limit tests; full build and integration tests pending.
+
+## Stage 5 — Kotlin per-title persistence
+
+Use the native path config/custom/<16 uppercase hex title ID>.ini. A detached
+GameSettingsEditSession uses a typed nine-key registry matching the native allowlist,
+including double precision frame limit and normalized volume. Read global values
+without touching ActiveSettingValues; explicit per-title edits and inheritance
+removals are separate from global edits. Merge only changed keys into the latest
+custom file, preserving unrelated keys and comments. Reject malformed or ambiguous
+duplicate supported keys instead of rewriting them. Missing files are not created
+on open; empty override sets may leave an empty INI. Retire the legacy GameSettings
+reader that published custom values globally.
+
+The parser intentionally accepts a conservative single-line INI subset. Native
+global parsing of unusual manual values may differ (e.g. out-of-range values).
+SAF writes are not atomic and provider failures can leave partial files. No
+automatic migration of legacy GameSettings files. Game list/UI, localization and
+native reload after UI save remain the next stage. Tests added; Android build
+and actual SAF integration remain unverified.

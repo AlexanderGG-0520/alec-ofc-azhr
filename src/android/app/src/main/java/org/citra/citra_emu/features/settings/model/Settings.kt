@@ -13,6 +13,8 @@ import org.citra.citra_emu.features.settings.utils.SettingsFile
 
 class Settings {
     private var gameId: String? = null
+    var gameEditSession: GameSettingsEditSession? = null
+        private set
 
     var isLoaded = false
     var editSession: GlobalSettingsEditSession? = null
@@ -22,6 +24,7 @@ class Settings {
 
     /** Load a detached editor from disk without changing the active store. */
     fun openGlobalEditor(view: SettingsActivityView): Boolean {
+        if (gameEditSession != null) return false
         if (editSession != null) return true
         val initial = SettingsFile.readGlobalValues(view) ?: return false
         val session = GlobalSettingsEditSession(initial = initial)
@@ -30,7 +33,19 @@ class Settings {
         return true
     }
 
+    fun openGameEditor(titleId: String, view: SettingsActivityView): Boolean {
+        val id = GameConfigTitle.normalize(titleId) ?: return false
+        if (editSession != null) return false
+        gameEditSession?.let { return it.titleId == id }
+        gameEditSession = SettingsFile.openGameEditor(id, view) ?: return false
+        return true
+    }
+
+    fun saveGameEditor(view: SettingsActivityView): Boolean =
+        gameEditSession?.let { SettingsFile.saveGameEdits(it, view) } ?: false
+
     fun discardEditor() {
+        gameEditSession = null
         editSession = null
         editing = null
     }
@@ -60,9 +75,6 @@ class Settings {
     fun loadSettings(view: SettingsActivityView? = null) {
         sections = SettingsSectionMap()
         loadCitraSettings(view)
-        if (!TextUtils.isEmpty(gameId)) {
-            loadCustomGameSettings(gameId!!, view)
-        }
         isLoaded = true
     }
 
@@ -72,29 +84,15 @@ class Settings {
         }
     }
 
-    private fun loadCustomGameSettings(gameId: String, view: SettingsActivityView?) {
-        // Custom game settings
-        mergeSections(SettingsFile.readCustomGameSettings(gameId, view))
-    }
-
-    private fun mergeSections(updatedSections: HashMap<String, SettingSection?>) {
-        for ((key, updatedSection) in updatedSections) {
-            if (sections.containsKey(key)) {
-                val originalSection = sections[key]
-                originalSection!!.mergeSection(updatedSection!!)
-            } else {
-                sections[key] = updatedSection
-            }
-        }
-    }
-
     fun loadSettings(gameId: String, view: SettingsActivityView) {
         this.gameId = gameId
-        loadSettings(view)
+        if (gameId.isEmpty()) loadSettings(view) else openGameEditor(gameId, view)
     }
 
     fun saveSettings(view: SettingsActivityView) {
-        if (TextUtils.isEmpty(gameId)) {
+        if (gameEditSession != null) {
+            saveGameEditor(view)
+        } else if (TextUtils.isEmpty(gameId)) {
             view.showToastMessage(
                 CitraApplication.appContext.getString(R.string.ini_saved),
                 false
@@ -107,7 +105,7 @@ class Settings {
                 SettingsFile.saveFile(fileName, iniSections, view)
             }
         } else {
-            // TODO: Implement per game settings
+            saveGameEditor(view)
         }
     }
 
