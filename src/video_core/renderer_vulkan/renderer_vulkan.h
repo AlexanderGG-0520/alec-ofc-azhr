@@ -74,6 +74,8 @@ public:
                             Frontend::EmuWindow* secondary_window);
     ~RendererVulkan() override;
 
+    u8 GetSampleCount() const override;
+
     [[nodiscard]] VideoCore::RasterizerInterface* Rasterizer() override {
         return &rasterizer;
     }

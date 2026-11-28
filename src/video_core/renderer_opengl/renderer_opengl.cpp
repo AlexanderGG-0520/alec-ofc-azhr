@@ -72,6 +72,18 @@ static std::array<GLfloat, 3 * 2> MakeOrthographicMatrix(const float width, cons
     return matrix;
 }
 
+u8 RendererOpenGL::GetSampleCount() const {
+    const u8 requested = RendererBase::GetSampleCount();
+    if (requested <= 1 || !glTexStorage2DMultisample || !glMinSampleShading) {
+        return 1;
+    }
+    GLint color_samples = 1;
+    GLint depth_samples = 1;
+    glGetIntegerv(GL_MAX_COLOR_TEXTURE_SAMPLES, &color_samples);
+    glGetIntegerv(GL_MAX_DEPTH_TEXTURE_SAMPLES, &depth_samples);
+    return requested <= color_samples && requested <= depth_samples ? requested : 1;
+}
+
 RendererOpenGL::RendererOpenGL(Core::System& system, Pica::PicaCore& pica_,
                                Frontend::EmuWindow& window, Frontend::EmuWindow* secondary_window)
     : VideoCore::RendererBase{system, window, secondary_window}, pica{pica_},

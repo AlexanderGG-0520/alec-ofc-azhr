@@ -107,6 +107,22 @@ static bool IsLowRefreshRate() {
 }
 } // Anonymous namespace
 
+u8 RendererVulkan::GetSampleCount() const {
+    const u8 requested = RendererBase::GetSampleCount();
+    if (requested <= 1 || !instance.IsMultiSampleSupported()) {
+        return 1;
+    }
+    const auto limits = instance.GetPhysicalDevice().getProperties().limits;
+    const auto supported = limits.framebufferColorSampleCounts &
+                           limits.framebufferDepthSampleCounts &
+                           limits.framebufferStencilSampleCounts &
+                           limits.sampledImageColorSampleCounts &
+                           limits.sampledImageDepthSampleCounts &
+                           limits.sampledImageStencilSampleCounts &
+                           limits.storageImageSampleCounts;
+    return (supported & static_cast<vk::SampleCountFlagBits>(requested)) ? requested : 1;
+}
+
 RendererVulkan::RendererVulkan(Core::System& system, Pica::PicaCore& pica_,
                                Frontend::EmuWindow& window, Frontend::EmuWindow* secondary_window)
     : RendererBase{system, window, secondary_window}, memory{system.Memory()}, pica{pica_},
