@@ -225,5 +225,6 @@ No .bcia install routing, GUI, Android SAF or libretro VFS integration in this
 stage. Assumes the selected parent directory is controlled by the user, not
 an adversarial local process renaming/replacing files concurrently. Output is
 not atomically published and cleanup can fail due to host I/O errors. Tests
-cover header round-trip, large sizes and portable names; full platform builds
-and file-operation integration tests are pending. AI-assisted changes.
+cover header round-trip, large sizes, portable names, file round-trip,
+no-overwrite and cancellation cleanup; execution and full platform builds
+are pending. AI-assisted changes.
