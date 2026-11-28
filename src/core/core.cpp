@@ -613,12 +613,6 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
                       Settings::values.output_device.GetValue());
     dsp_core->EnableStretching(Settings::values.enable_audio_stretching.GetValue());
 
-#ifdef ENABLE_SCRIPTING
-    if (Settings::values.enable_rpc_server.GetValue()) {
-        rpc_server = std::make_unique<RPC::Server>(*this);
-    }
-#endif
-
     service_manager = std::make_unique<Service::SM::ServiceManager>(*this);
     archive_manager = std::make_unique<Service::FS::ArchiveManager>(*this);
 
@@ -653,6 +647,12 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
     LOG_DEBUG(Core, "Initialized OK");
 
     is_powered_on = true;
+#ifdef ENABLE_SCRIPTING
+    if (save_state_status != SaveStateStatus::LOADING &&
+        Settings::values.enable_rpc_server.GetValue()) {
+        rpc_server = std::make_unique<RPC::Server>(*this);
+    }
+#endif
 
     return ResultStatus::Success;
 }
@@ -749,6 +749,10 @@ void System::Shutdown(bool is_deserializing) {
 
     // Shutdown emulation session
     is_powered_on = false;
+#ifdef ENABLE_SCRIPTING
+    // Join RPC workers while all resources they may access still exist.
+    rpc_server.reset();
+#endif
 
     gpu.reset();
     if (!is_deserializing) {
@@ -760,9 +764,6 @@ void System::Shutdown(bool is_deserializing) {
         app_loader.reset();
     }
     custom_tex_manager.reset();
-#ifdef ENABLE_SCRIPTING
-    rpc_server.reset();
-#endif
     archive_manager.reset();
     service_manager.reset();
     dsp_core.reset();
@@ -921,18 +922,27 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         save_state_status = SaveStateStatus::SAVING;
     }
 
-    u32 num_cores;
-    if (Archive::is_saving::value) {
-        num_cores = this->GetNumCores();
+    SCOPE_EXIT({ save_state_status = SaveStateStatus::NONE; });
+
+    // Reject unsupported audio before destroying the running system.
+    if (!dynamic_cast<AudioCore::DspHle*>(dsp_core.get()) ||
+        Settings::values.audio_emulation.GetValue() != Settings::AudioEmulation::HLE) {
+        throw std::runtime_error("LLE audio not supported for save states");
     }
+
+    u32 num_cores = this->GetNumCores();
     ar & num_cores;
-
-    // TODO(PabloMK7): Figure out why this is the case
-    if (!lle_modules.empty()) {
-        throw std::runtime_error("Savestates are not supported with LLE modules enabled");
+    if (num_cores != this->GetNumCores()) {
+        throw std::runtime_error("Savestate CPU core count mismatch");
     }
 
-    ar & lle_modules;
+    // The existing serialization already contains the LLE module list.
+    // Keep its format, but reject a different module set before shutdown.
+    auto state_lle_modules = lle_modules;
+    ar & state_lle_modules;
+    if (state_lle_modules != lle_modules) {
+        throw std::runtime_error("Savestate LLE module configuration mismatch");
+    }
     Kernel::MemoryMode mem_mode{};
     if (!Archive::is_loading::value) {
         mem_mode = kernel->GetMemoryMode();
@@ -944,8 +954,11 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         // Shutdown, but persist a few things between loads...
         Shutdown(true);
 
-        [[maybe_unused]] const System::ResultStatus result =
+        const System::ResultStatus result =
             Init(*m_emu_window, m_secondary_window, mem_mode, num_cores);
+        if (result != ResultStatus::Success) {
+            throw std::runtime_error("Failed to initialize system for savestate restore");
+        }
     }
 
     // Flush on save, don't flush on load
@@ -1020,7 +1033,11 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         ar & cheats_pid;
     }
 
-    save_state_status = SaveStateStatus::NONE;
+#ifdef ENABLE_SCRIPTING
+    if (Archive::is_loading::value && Settings::values.enable_rpc_server.GetValue()) {
+        rpc_server = std::make_unique<RPC::Server>(*this);
+    }
+#endif
 }
 
 SERIALIZE_IMPL(System)
