@@ -1,6 +1,6 @@
 // Copyright 2022-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 // Originally MIT-licensed code from The Pixellizer Group
 
@@ -55,7 +55,7 @@ SERVICE_CONSTRUCT_IMPL(Service::PLGLDR::PLG_LDR)
 
 namespace Service::PLGLDR {
 
-static const Kernel::CoreVersion plgldr_version = Kernel::CoreVersion(1, 0, 2);
+static const Kernel::CoreVersion plgldr_version = Kernel::CoreVersion(1, 0, 3);
 
 PluginPathSource ChoosePluginPathSource(u64 title_id, bool level256_file_exists,
                                         bool select_pressed, bool title_plugin_exists,
@@ -1069,13 +1069,17 @@ void PLG_LDR::GetArbiter(Kernel::HLERequestContext& ctx) {
     rb.Push(Kernel::ResultNotImplemented);
 }
 
+std::string PLG_LDR::GetPluginSDMCPath() const {
+    return MakeGuestPluginPath(plgldr_context.plugin_path,
+                               FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir));
+}
+
 void PLG_LDR::GetPluginPath(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
     auto path = rp.PopMappedBuffer();
 
     // Same behaviour as strncpy
-    std::string plugin_path = MakeGuestPluginPath(
-        plgldr_context.plugin_path, FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir));
+    const std::string plugin_path = GetPluginSDMCPath();
 
     path.Write(plugin_path.c_str(), 0, std::min(path.GetSize(), plugin_path.length() + 1));
 

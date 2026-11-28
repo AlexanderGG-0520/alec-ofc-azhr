@@ -1,6 +1,6 @@
 // Copyright 2022-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 // Originally MIT-licensed code from The Pixellizer Group
 
@@ -30,13 +30,16 @@
 
 #include "common/settings.h"
 #include "core/file_sys/file_backend.h"
+#include "core/file_sys/ivfc_archive.h"
 #include "core/file_sys/level256_signature.h"
 #include "core/file_sys/plugin_3gx.h"
 #include "core/file_sys/plugin_3gx_bootloader.h"
+#include "core/hle/kernel/client_session.h"
 #include "core/hle/kernel/config_mem.h"
 #include "core/hle/kernel/level256_diagnostic.h"
 #include "core/hle/kernel/thread.h"
 #include "core/hle/kernel/vm_manager.h"
+#include "core/hle/service/fs/file.h"
 #include "core/loader/loader.h"
 
 static std::string ReadTextInfo(std::span<const u8> file_data, std::size_t offset,
@@ -71,6 +74,11 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Load(
     plg_context.ResetTransientLevel256Authorization();
     plg_context.plugin_data_begin = 0;
     plg_context.plugin_data_end = 0;
+    // The same loader is reused for fallback candidates. Never reuse parsed state.
+    header = {};
+    compatible_TID.clear();
+    exe_load_func.clear();
+    std::memset(exe_load_args, 0, sizeof(exe_load_args));
     FileUtil::IOFile file(plg_context.plugin_path, "rb");
     if (!file.IsOpen()) {
         LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Not found: {}",
@@ -135,20 +143,21 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Load(
         }
     }
 
-    // Load CIA Header
-    std::vector<u8> header_data(sizeof(_3gx_Header));
-    if (plugin_bytes.size() < sizeof(_3gx_Header)) {
-        LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. File corrupted: {}",
+    // Parse v2/v3 from the same immutable snapshot used for signature verification.
+    const auto header_size = Get3GXHeaderSize(plugin_bytes);
+    if (!header_size) {
+        LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Invalid or truncated header: {}",
                   plg_context.plugin_path);
         return Loader::ResultStatus::Error;
     }
-    std::memcpy(header_data.data(), plugin_bytes.data(), sizeof(_3gx_Header));
+    std::memcpy(&header, plugin_bytes.data(), std::min(*header_size, sizeof(header)));
 
-    std::memcpy(&header, header_data.data(), sizeof(_3gx_Header));
-
-    // Check magic value
-    if (std::memcmp(&header.magic, _3GX_magic, 8) != 0) {
-        LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Outdated or invalid 3GX plugin: {}",
+    const u64 builtin_offset = header.builtin_data.offset;
+    const u64 builtin_size = header.builtin_data.size;
+    if ((builtin_offset == 0 && builtin_size != 0) ||
+        (builtin_offset != 0 &&
+         !IsValid3GXFileRange(plugin_bytes.size(), builtin_offset, builtin_size))) {
+        LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Invalid built-in data: {}",
                   plg_context.plugin_path);
         return Loader::ResultStatus::Error;
     }
@@ -323,7 +332,26 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Load(
         }
     }
 
-    const auto result = Map(plg_context, process, kernel, plg_ldr);
+    // Expose only the bounded built-in data, not the entire plugin. Reopening the
+    // host file here would break the fork's immutable signature/loader snapshot.
+    std::shared_ptr<Kernel::ClientSession> builtin_data_session;
+    if (builtin_offset != 0) {
+        const auto data = plugin_bytes.subspan(static_cast<std::size_t>(builtin_offset),
+                                               static_cast<std::size_t>(builtin_size));
+        auto backend = std::make_unique<IVFCFileInMemory>(
+            std::vector<u8>(data.begin(), data.end()), 0, builtin_size,
+            std::make_unique<DefaultDelayGenerator>());
+        auto plugin_file = std::make_shared<Service::FS::File>(
+            kernel, std::move(backend), FileSys::Path(plg_ldr.GetPluginSDMCPath()));
+        builtin_data_session = plugin_file->ConnectSubFile(0, builtin_size);
+        if (!builtin_data_session) {
+            LOG_ERROR(Service_PLGLDR, "Failed to create 3GX built-in data session: {}",
+                      plg_context.plugin_path);
+            return Loader::ResultStatus::Error;
+        }
+    }
+
+    const auto result = Map(plg_context, process, kernel, plg_ldr, builtin_data_session);
     LOG_INFO(Service_PLGLDR,
              "3GX map result pid={} title_id={:016X} status={} plugin_loaded={} owner_pid={}",
              process.process_id, process.codeset->program_id, static_cast<u32>(result),
@@ -333,7 +361,8 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Load(
 
 Loader::ResultStatus FileSys::Plugin3GXLoader::Map(
     Service::PLGLDR::PLG_LDR::PluginLoaderContext& plg_context, Kernel::Process& process,
-    Kernel::KernelSystem& kernel, Service::PLGLDR::PLG_LDR& plg_ldr) {
+    Kernel::KernelSystem& kernel, Service::PLGLDR::PLG_LDR& plg_ldr,
+    const std::shared_ptr<Kernel::ClientSession>& builtin_data_session) {
 
     // Verify exe load checksum function is available
     if (exe_load_func.empty() && plg_context.load_exe_func.empty()) {
@@ -360,9 +389,17 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Map(
     // Calculate the sizes of the different memory regions
     const u32 block_size = mem_region_sizes[header.infos.flags.memory_region_size.Value()];
     const u32 exe_offset = 0;
-    const u32 exe_size = (sizeof(PluginHeader) + text_section.size() + rodata_section.size() +
-                          data_section.size() + header.executable.bss_size + 0x1000) &
-                         ~0xFFFu;
+    // Check the full size in 64 bits before narrowing or subtracting from the block.
+    const u64 exe_size_wide =
+        (static_cast<u64>(sizeof(PluginHeader)) + text_section.size() + rodata_section.size() +
+         data_section.size() + static_cast<u32>(header.executable.bss_size) + 0x1000) &
+        ~0xFFFULL;
+    if (exe_size_wide + bootloader_memory_size >= block_size) {
+        LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Plugin exceeds memory region: {}",
+                  plg_context.plugin_path);
+        return Loader::ResultStatus::Error;
+    }
+    const u32 exe_size = static_cast<u32>(exe_size_wide);
     const u64 plugin_data_begin = static_cast<u64>(_3GX_exe_load_addr) + sizeof(PluginHeader) +
                                   header.executable.code_size + header.executable.rodata_size;
     const u64 plugin_data_end =
@@ -381,6 +418,14 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Map(
     const u32 bootloader_size = bootloader_memory_size;
     const u32 heap_offset = bootloader_offset + bootloader_size;
     const u32 heap_size = block_size - heap_offset;
+
+    Kernel::Handle builtin_data_handle = 0;
+    if (builtin_data_session &&
+        process.handle_table.Create(&builtin_data_handle, builtin_data_session).IsError()) {
+        LOG_ERROR(Service_PLGLDR, "Failed to create 3GX built-in data handle: {}",
+                  plg_context.plugin_path);
+        return Loader::ResultStatus::Error;
+    }
 
     // Allocate a block of memory for the plugin
     std::optional<u32> offset;
@@ -413,6 +458,9 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Map(
                   "path={}",
                   process.process_id, process.codeset->program_id, block_size,
                   plg_context.plugin_path);
+        if (builtin_data_handle != 0) {
+            process.handle_table.Close(builtin_data_handle);
+        }
         return Loader::ResultStatus::ErrorMemoryAllocationFailed;
     }
 
@@ -439,6 +487,7 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Map(
     plugin_header.plgldr_event = plg_context.plg_event;
     plugin_header.plgldr_reply = plg_context.plg_reply;
     plugin_header.is_default_plugin = plg_context.is_default_path;
+    plugin_header.builtin_data_file_handle = builtin_data_handle;
     if (plg_context.use_user_load_parameters) {
         std::memcpy(plugin_header.config, plg_context.user_load_parameters.config,
                     sizeof(PluginHeader::config));

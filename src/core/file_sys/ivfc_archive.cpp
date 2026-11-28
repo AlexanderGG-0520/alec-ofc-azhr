@@ -1,6 +1,6 @@
-// Copyright 2014-2024 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2014-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #include <cstring>
 #include <memory>
@@ -126,8 +126,12 @@ IVFCFileInMemory::IVFCFileInMemory(std::vector<u8> bytes, u64 offset, u64 size,
 ResultVal<std::size_t> IVFCFileInMemory::Read(const u64 offset, const std::size_t length,
                                               u8* buffer) const {
     LOG_TRACE(Service_FS, "called offset={}, length={}", offset, length);
-    std::size_t read_length = (std::size_t)std::min((u64)length, data_size - offset);
-
+    // Guard EOF and invalid backing ranges before subtracting or forming a pointer.
+    if (data_offset > romfs_file.size() || data_size > romfs_file.size() - data_offset ||
+        offset >= data_size || length == 0) {
+        return std::size_t{0};
+    }
+    const auto read_length = static_cast<std::size_t>(std::min<u64>(length, data_size - offset));
     std::memcpy(buffer, romfs_file.data() + data_offset + offset, read_length);
     return read_length;
 }

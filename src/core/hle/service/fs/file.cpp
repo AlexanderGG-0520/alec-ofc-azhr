@@ -1,6 +1,6 @@
 // Copyright 2018-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #include <algorithm>
 #include <boost/serialization/unique_ptr.hpp>
@@ -76,9 +76,10 @@ void File::Read(Kernel::HLERequestContext& ctx) {
 
     const FileSessionSlot* file = GetSessionData(ctx.Session());
 
-    if (file->subfile && length > file->size) {
-        LOG_DEBUG(Service_FS, "Trying to read beyond the subfile size, truncating");
-        length = static_cast<u32>(file->size);
+    if (file->subfile) {
+        // Clamp the relative offset as well as the length, before adding the base offset.
+        offset = std::min(offset, file->size);
+        length = static_cast<u32>(std::min<u64>(length, file->size - offset));
     }
 
     // This file session might have a specific offset from where to start reading, apply it.
@@ -558,9 +559,10 @@ void File::OpenLinkFile(Kernel::HLERequestContext& ctx) {
     const FileSessionSlot* original_file = GetSessionData(ctx.Session());
 
     slot->priority = original_file->priority;
-    slot->offset = 0;
-    slot->size = backend->GetSize();
-    slot->subfile = false;
+    // A linked subfile must not gain access to the parent or become writable.
+    slot->offset = original_file->subfile ? original_file->offset : 0;
+    slot->size = original_file->subfile ? original_file->size : backend->GetSize();
+    slot->subfile = original_file->subfile;
 
     rb.Push(ResultSuccess);
     rb.PushMoveObjects(client);
@@ -586,24 +588,23 @@ void File::OpenSubFile(Kernel::HLERequestContext& ctx) {
         return;
     }
 
-    std::size_t end = offset + size;
-
-    // TODO(Subv): Check for overflow and return ResultWriteBeyondEnd
-
-    if (end > original_file->size) {
+    const u64 start = static_cast<u64>(offset);
+    const u64 length = static_cast<u64>(size);
+    if (start > original_file->size || length > original_file->size - start) {
         rb.Push(FileSys::ResultWriteBeyondEnd);
         return;
     }
 
+    const u32 priority = original_file->priority;
     using Kernel::ClientSession;
     using Kernel::ServerSession;
     auto [server, client] = kernel.CreateSessionPair(GetName());
     ClientConnected(server);
 
     FileSessionSlot* slot = GetSessionData(std::move(server));
-    slot->priority = original_file->priority;
-    slot->offset = offset;
-    slot->size = size;
+    slot->priority = priority;
+    slot->offset = start;
+    slot->size = length;
     slot->subfile = true;
 
     rb.Push(ResultSuccess);
@@ -620,6 +621,23 @@ std::shared_ptr<Kernel::ClientSession> File::Connect() {
     slot->size = backend->GetSize();
     slot->subfile = false;
 
+    return client;
+}
+
+std::shared_ptr<Kernel::ClientSession> File::ConnectSubFile(u64 offset, u64 size) {
+    const u64 backend_size = backend->GetSize();
+    if (offset > backend_size || size > backend_size - offset) {
+        return nullptr;
+    }
+
+    auto [server, client] = kernel.CreateSessionPair(GetName());
+    ClientConnected(server);
+
+    FileSessionSlot* slot = GetSessionData(std::move(server));
+    slot->priority = 0;
+    slot->offset = offset;
+    slot->size = size;
+    slot->subfile = true;
     return client;
 }
 

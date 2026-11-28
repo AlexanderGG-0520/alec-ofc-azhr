@@ -1,6 +1,6 @@
-// Copyright 2022-2024 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2022-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 // Copyright 2022 The Pixellizer Group
 //
@@ -21,6 +21,11 @@
 
 #pragma once
 
+#include <array>
+#include <cstddef>
+#include <cstring>
+#include <memory>
+#include <optional>
 #include <span>
 #include "common/common_types.h"
 #include "common/swap.h"
@@ -36,7 +41,38 @@ namespace FileUtil {
 class IOFile;
 }
 
+namespace Kernel {
+class ClientSession;
+}
+
 namespace FileSys {
+
+inline constexpr char THREE_GX_MAGIC_V2[] = "3GX$0002";
+inline constexpr char THREE_GX_MAGIC_V3[] = "3GX$0003";
+inline constexpr std::size_t THREE_GX_V2_HEADER_SIZE = 0x94;
+inline constexpr std::size_t THREE_GX_V3_HEADER_SIZE = 0x9C;
+
+// Validate the declared on-disk header before copying any fields. V2's reserved
+// bytes are not a size. V3 may append fields, but a partial built-in-data pair
+// is invalid and the complete declared header must be present.
+inline std::optional<std::size_t> Get3GXHeaderSize(std::span<const u8> bytes) {
+    if (bytes.size() < THREE_GX_V2_HEADER_SIZE) {
+        return std::nullopt;
+    }
+    if (std::memcmp(bytes.data(), THREE_GX_MAGIC_V2, 8) == 0) {
+        return THREE_GX_V2_HEADER_SIZE;
+    }
+    if (std::memcmp(bytes.data(), THREE_GX_MAGIC_V3, 8) != 0) {
+        return std::nullopt;
+    }
+    const std::size_t size = static_cast<std::size_t>(bytes[12]) |
+                             (static_cast<std::size_t>(bytes[13]) << 8);
+    if (size < THREE_GX_V2_HEADER_SIZE || size > bytes.size() ||
+        (size > THREE_GX_V2_HEADER_SIZE && size < THREE_GX_V3_HEADER_SIZE)) {
+        return std::nullopt;
+    }
+    return size;
+}
 
 constexpr bool IsValid3GXFileRange(u64 file_size, u64 offset, u64 size) {
     return offset <= file_size && size <= file_size - offset;
@@ -58,15 +94,23 @@ public:
         u32_le exe_size; // Include sizeof(PluginHeader) + .text + .rodata + .data + .bss (0x1000
                          // aligned too)
         u32_le is_default_plugin;
-        u32_le plgldr_event; ///< Used for synchronization, unused in citra
-        u32_le plgldr_reply; ///< Used for synchronization, unused in citra
-        u32_le reserved[24];
+        u32_le plgldr_event;  ///< Used for synchronization, unused in citra
+        u32_le plgldr_reply;  ///< Used for synchronization, unused in citra
+        u8 notify_home_event; ///< Unused in Azahar
+        u8 padding[7];
+        u64_le wait_for_reply_timeout;   ///< Unused in Azahar
+        u32_le builtin_data_file_handle; ///< FS file handle of the built-in data, or 0
+        u32_le reserved[19];
         u32_le config[32];
     };
 
     static_assert(sizeof(PluginHeader) == 0x100, "Invalid plugin header size");
 
-    static constexpr const char* _3GX_magic = "3GX$0002";
+    static_assert(offsetof(PluginHeader, builtin_data_file_handle) == 0x30);
+    static_assert(offsetof(PluginHeader, config) == 0x80);
+
+    static constexpr const char* _3GX_magic = THREE_GX_MAGIC_V3;
+    static constexpr const char* _3GX_magic_v2 = THREE_GX_MAGIC_V2;
     static constexpr u32 _3GX_exe_load_addr = 0x07000000;
     static constexpr u32 _3GX_heap_load_addr = 0x06000000;
     static constexpr u32 _3GX_fb_size = 0xA9000;
@@ -74,7 +118,8 @@ public:
 private:
     Loader::ResultStatus Map(Service::PLGLDR::PLG_LDR::PluginLoaderContext& plg_context,
                              Kernel::Process& process, Kernel::KernelSystem& kernel,
-                             Service::PLGLDR::PLG_LDR& plg_ldr);
+                             Service::PLGLDR::PLG_LDR& plg_ldr,
+                             const std::shared_ptr<Kernel::ClientSession>& builtin_data_session);
 
     static constexpr std::size_t bootloader_memory_size = 0x1000;
     static void MapBootloader(Kernel::Process& process, Kernel::KernelSystem& kernel,
@@ -131,17 +176,27 @@ private:
         u32_le swap_load_func_offset; // NOP terminated
     };
 
+    struct _3gx_BuiltInData {
+        u32_le offset;
+        u32_le size;
+    };
+
     struct _3gx_Header {
-        u64_le magic;
+        std::array<char, 8> magic;
         u32_le version;
-        u32_le reserved;
+        u16_le header_size; ///< Version 3 and later only
+        u16_le reserved;
         _3gx_Infos infos;
         _3gx_Executable executable;
         _3gx_Targets targets;
         _3gx_Symtable symtable;
+        _3gx_BuiltInData builtin_data; ///< Version 3 and later only
     };
 
-    _3gx_Header header;
+    static_assert(offsetof(_3gx_Header, builtin_data) == THREE_GX_V2_HEADER_SIZE);
+    static_assert(sizeof(_3gx_Header) == THREE_GX_V3_HEADER_SIZE);
+
+    _3gx_Header header{};
 
     std::string author;
     std::string title;
@@ -154,6 +209,6 @@ private:
     std::vector<u8> rodata_section;
 
     std::vector<u32> exe_load_func;
-    u32_le exe_load_args[4];
+    u32_le exe_load_args[4]{};
 };
 } // namespace FileSys
