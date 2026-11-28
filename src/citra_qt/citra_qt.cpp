@@ -2489,9 +2489,13 @@ void GMainWindow::OnUpdateProgress(std::size_t written, std::size_t total) {
         progress_bar->show();
         progress_bar->setValue(0);
         progress_bar->setMaximum(INT_MAX);
+        return;
     }
-    progress_bar->setValue(
-        static_cast<int>(INT_MAX * (static_cast<double>(written) / static_cast<double>(total))));
+    if (total == 0) {
+        return;
+    }
+    progress_bar->setValue(static_cast<int>(
+        INT_MAX * (static_cast<double>(std::min(written, total)) / static_cast<double>(total))));
 }
 
 void GMainWindow::OnCIAInstallReport(Service::AM::InstallStatus status, QString filepath) {
@@ -2507,7 +2511,8 @@ void GMainWindow::OnCIAInstallReport(Service::AM::InstallStatus status, QString 
     case Service::AM::InstallStatus::ErrorAborted:
         QMessageBox::critical(
             this, tr("Installation aborted"),
-            tr("The installation of %1 was aborted. Please see the log for more details")
+            tr("The installation of %1 was aborted. ROM bundles cannot replace existing "
+               "title content or tickets. Please see the log for more details.")
                 .arg(filename));
         break;
     case Service::AM::InstallStatus::ErrorInvalid:
