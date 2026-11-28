@@ -88,6 +88,9 @@ add_library(citra_common STATIC EXCLUDE_FROM_ALL
     string_util.cpp
     string_util.h
     swap.h
+    tar_file.cpp
+    tar_file.h
+    tar_header.h
     texture.cpp
     texture.h
     thread.cpp

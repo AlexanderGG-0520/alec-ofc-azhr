@@ -1,6 +1,7 @@
 add_executable(tests
     common/bit_field.cpp
     common/file_util.cpp
+    common/tar_header.cpp
     common/android_game_config.cpp
     common/param_package.cpp
     common/slot_vector.cpp
