@@ -13,6 +13,7 @@ import java.util.TreeMap
 import org.citra.citra_emu.CitraApplication
 import org.citra.citra_emu.R
 import org.citra.citra_emu.features.settings.model.AbstractSetting
+import org.citra.citra_emu.features.settings.model.ActiveSettingValues
 import org.citra.citra_emu.features.settings.model.BooleanSetting
 import org.citra.citra_emu.features.settings.model.FloatSetting
 import org.citra.citra_emu.features.settings.model.IntListSetting
@@ -38,59 +39,39 @@ object SettingsFile {
 
     private var sectionsMap = BiMap<String?, String?>()
 
-    // Transitional bridge: the old UI still reads mutable enum properties.
-    // Parsing takes place in an isolated typed value store before those properties
-    // are updated. Later stages can migrate the UI to the store itself.
+    // Enum accessors now use the same stable typed descriptors as the parser.
     private class LegacyBinding<T : Any>(
         val descriptor: SettingDescriptor<T>,
-        val setting: AbstractSetting,
-        val applyValue: (T) -> Unit
+        val setting: AbstractSetting
     ) {
         fun parse(values: SettingValues, raw: String): Boolean =
             values.readGlobal(descriptor, raw)
 
         fun apply(values: SettingValues, section: SettingSection) {
-            applyValue(values.getGlobal(descriptor))
+            ActiveSettingValues.values.setGlobal(descriptor, values.getGlobal(descriptor))
             section.putSetting(setting)
         }
     }
 
-    private fun <T : Any> bind(
-        setting: AbstractSetting,
-        defaultValue: T,
-        parse: (String) -> T?,
-        apply: (T) -> Unit
-    ): LegacyBinding<T> = LegacyBinding(
-        SettingDescriptor(requireNotNull(setting.key), requireNotNull(setting.section), defaultValue, parse),
-        setting,
-        apply
+    // Preserve legacy priority for duplicate keys (e.g. use_frame_limit).
+    private val bindings: List<LegacyBinding<*>> by lazy {
+        BooleanSetting.values().map { LegacyBinding(it.descriptor, it) } +
+            IntSetting.values().map { LegacyBinding(it.descriptor, it) } +
+            ScaledFloatSetting.values().map { LegacyBinding(it.descriptor, it) } +
+            FloatSetting.values().map { LegacyBinding(it.descriptor, it) } +
+            StringSetting.values().map { LegacyBinding(it.descriptor, it) } +
+            IntListSetting.values().map { LegacyBinding(it.descriptor, it) }
+    }
+
+    private class ParsedSettings(
+        val sections: HashMap<String, SettingSection?>,
+        val values: SettingValues,
+        val pending: List<Pair<SettingSection, LegacyBinding<*>>>
     )
 
-    // Preserve the legacy lookup order, including keys represented by more than
-    // one enum. Do not silently drop fork-specific descriptors from the registry.
-    private val bindings: List<LegacyBinding<*>> by lazy {
-        BooleanSetting.values().map { setting ->
-            bind(setting, setting.defaultValue, SettingValueParser::boolean) { setting.boolean = it }
-        } + IntSetting.values().map { setting ->
-            bind(setting, setting.defaultValue, SettingValueParser::integer) { setting.int = it }
-        } + ScaledFloatSetting.values().map { setting ->
-            bind(
-                setting,
-                setting.defaultValue,
-                { raw -> SettingValueParser.float(raw)?.takeIf { (it * setting.scale).isFinite() } }
-            ) { setting.float = it * setting.scale }
-        } + FloatSetting.values().map { setting ->
-            bind(setting, setting.defaultValue, SettingValueParser::float) { setting.float = it }
-        } + StringSetting.values().map { setting ->
-            bind(setting, setting.defaultValue, { raw -> raw }) { setting.string = it }
-        } + IntListSetting.values().map { setting ->
-            bind(
-                setting,
-                setting.defaultValue,
-                { raw -> SettingValueParser.intList(raw, setting.canBeEmpty) }
-            ) { setting.list = it }
-        }
-    }
+    /** Parse without changing the active settings or legacy enum accessors. */
+    fun readValues(ini: DocumentFile, view: SettingsActivityView? = null): SettingValues? =
+        parseFile(ini, false, view)?.values
 
     /**
      * Reads a given .ini file from disk and returns it as a HashMap of Settings, themselves
@@ -107,6 +88,19 @@ object SettingsFile {
         isCustomGame: Boolean,
         view: SettingsActivityView?
     ): HashMap<String, SettingSection?> {
+        val parsed = parseFile(ini, isCustomGame, view) ?: return SettingsSectionMap()
+        // Legacy callers still explicitly publish after a successful read.
+        for ((section, binding) in parsed.pending) {
+            binding.apply(parsed.values, section)
+        }
+        return parsed.sections
+    }
+
+    private fun parseFile(
+        ini: DocumentFile,
+        isCustomGame: Boolean,
+        view: SettingsActivityView?
+    ): ParsedSettings? {
         val sections: HashMap<String, SettingSection?> = SettingsSectionMap()
         val values = SettingValues()
         val pending = mutableListOf<Pair<SettingSection, LegacyBinding<*>>>()
@@ -138,17 +132,13 @@ object SettingsFile {
         } catch (e: FileNotFoundException) {
             Log.error("[SettingsFile] File not found: " + ini.uri + e.message)
             view?.onSettingsFileNotFound()
-            return SettingsSectionMap()
+            return null
         } catch (e: IOException) {
             Log.error("[SettingsFile] Error reading from: " + ini.uri + e.message)
             view?.onSettingsFileNotFound()
-            return SettingsSectionMap()
+            return null
         }
-        // Only commit after the complete stream has been read and closed.
-        for ((section, binding) in pending) {
-            binding.apply(values, section)
-        }
-        return sections
+        return ParsedSettings(sections, values, pending)
     }
 
     fun readFile(fileName: String, view: SettingsActivityView?): HashMap<String, SettingSection?> =

@@ -1,6 +1,6 @@
 // Copyright 2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.model
 
@@ -30,17 +30,18 @@ enum class IntListSetting(
         canBeEmpty = true
     );
 
-    private var backingList: List<Int> = defaultValue
-    private var lastValidList: List<Int> = defaultValue
+    val descriptor = SettingDescriptor(
+        key, section, defaultValue,
+        { raw -> SettingValueParser.intList(raw, canBeEmpty) },
+        valueToString = { it.joinToString() },
+        copyValue = { it.toList() }
+    )
 
     override var list: List<Int>
-        get() = backingList
+        get() = ActiveSettingValues.values.get(descriptor)
         set(value) {
-            if (!canBeEmpty && value.isEmpty()) {
-                backingList = lastValidList
-            } else {
-                backingList = value
-                lastValidList = value
+            if (canBeEmpty || value.isNotEmpty()) {
+                ActiveSettingValues.values.setGlobal(descriptor, value)
             }
         }
 
