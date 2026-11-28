@@ -51,10 +51,10 @@ FileType GuessFromExtension(const std::string& extension_) {
     if (extension == ".elf" || extension == ".axf")
         return FileType::ELF;
 
-    if (extension == ".cci" || extension == ".zcci" || extension == ".3ds")
+    if (extension == ".cci" || extension == ".zcci" || extension == ".bcci" || extension == ".3ds")
         return FileType::CCI;
 
-    if (extension == ".cxi" || extension == ".app" || extension == ".zcxi")
+    if (extension == ".cxi" || extension == ".app" || extension == ".zcxi" || extension == ".bcxi")
         return FileType::CXI;
 
     if (extension == ".3dsx" || extension == ".z3dsx")
@@ -165,6 +165,12 @@ std::unique_ptr<AppLoader> GetLoader(const std::string& filename) {
 
     FileType type = IdentifyFile(file);
     FileType filename_type = GuessFromExtension(filename_extension);
+    const auto extension = Common::ToLower(filename_extension);
+    if ((extension == ".bcci" || extension == ".bcxi") && type != filename_type) {
+        // Bundle contents must identify successfully; do not fall back to the extension.
+        LOG_ERROR(Loader, "Invalid or unsupported ROM bundle {}", filename);
+        return nullptr;
+    }
 
     if (type != filename_type) {
         // Do not show the error for CIA files, as their type cannot be determined.
