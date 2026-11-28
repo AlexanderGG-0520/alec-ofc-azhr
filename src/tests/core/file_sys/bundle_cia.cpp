@@ -46,3 +46,12 @@ TEST_CASE("CIA content bitmap is bounded", "[core][cia][tar]") {
     REQUIRE_FALSE(header.IsContentPresent(0x10000));
     REQUIRE_FALSE(header.IsContentPresent(std::numeric_limits<std::size_t>::max()));
 }
+
+
+TEST_CASE("Failed bundle CIA reload clears the complete stream", "[core][cia][tar]") {
+    FileSys::CIAContainer container;
+    REQUIRE_FALSE(container.OpenBundleCIA()->IsOpen());
+    REQUIRE(container.LoadBundleMember(nullptr, false) != Loader::ResultStatus::Success);
+    REQUIRE_FALSE(container.OpenBundleCIA()->IsOpen());
+    REQUIRE_FALSE(container.HasBundleContent(0));
+}
