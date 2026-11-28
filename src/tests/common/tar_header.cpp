@@ -20,7 +20,7 @@ using namespace FileUtil::TarDetail;
 
 namespace {
 void UpdateChecksum(Block& block) {
-    std::fill_n(block.begin() + 148, 8, ' ');
+    std::fill_n(block.begin() + 148, 8, std::uint8_t{' '});
     unsigned sum = 0;
     for (auto byte : block) {
         sum += byte;
@@ -71,12 +71,12 @@ TEST_CASE("Bundle TAR rejects invalid header, size and termination", "[common][t
     REQUIRE_FALSE(Read({Header("game.cci", 4096), {}, {}, {}}));
     REQUIRE_FALSE(Read({Header("game.cci", 1), {}, {}}));
     auto overflow = Header("game.cci", 1);
-    std::fill_n(overflow.begin() + 124, 12, 0xFF);
+    std::fill_n(overflow.begin() + 124, 12, std::uint8_t{0xFF});
     UpdateChecksum(overflow);
     REQUIRE_FALSE(Read({overflow, {}, {}, {}}));
     auto positive_overflow = Header("game.cci", 1);
     positive_overflow[124] = 0x81;
-    std::fill_n(positive_overflow.begin() + 125, 11, 0);
+    std::fill_n(positive_overflow.begin() + 125, 11, std::uint8_t{0});
     UpdateChecksum(positive_overflow);
     REQUIRE_FALSE(Read({positive_overflow, {}, {}, {}}));
     std::array<std::uint8_t, 12> size{};
@@ -160,6 +160,27 @@ TEST_CASE("Generated TAR headers round trip through strict reader", "[common][ta
     REQUIRE(ChecksumValid(*large));
     REQUIRE(Number(std::span{*large}.subspan(124, 12), true) == (std::uint64_t{1} << 33));
     REQUIRE_FALSE(MakeRegularHeader("game.cci", std::numeric_limits<std::uint64_t>::max()));
+}
+
+TEST_CASE("TAR size encoding switches at the octal limit", "[common][tar]") {
+    constexpr std::uint64_t binary_min = std::uint64_t{1} << 33;
+    const auto octal = MakeRegularHeader("game.cci", binary_min - 1);
+    REQUIRE(octal);
+    REQUIRE(ChecksumValid(*octal));
+    const auto octal_field = std::span{*octal}.subspan(124, 12);
+    REQUIRE(Number(octal_field) == binary_min - 1);
+    REQUIRE(octal_field.front() == '7');
+    REQUIRE(octal_field.back() == 0);
+
+    const auto binary = MakeRegularHeader("game.cci", binary_min);
+    REQUIRE(binary);
+    REQUIRE(ChecksumValid(*binary));
+    const auto binary_field = std::span{*binary}.subspan(124, 12);
+    constexpr std::array<std::uint8_t, 12> expected{0x80, 0, 0, 0, 0, 0,
+                                                     0, 2, 0, 0, 0, 0};
+    REQUIRE(std::ranges::equal(binary_field, expected));
+    REQUIRE_FALSE(Number(binary_field));
+    REQUIRE(Number(binary_field, true) == binary_min);
 }
 
 TEST_CASE("Portable TAR output rejects aliases and unsafe names", "[common][tar]") {
