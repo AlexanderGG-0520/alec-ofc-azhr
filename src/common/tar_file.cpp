@@ -244,10 +244,11 @@ bool ExtractTarArchive(const std::string& source, const std::string& new_directo
     if (!fs::create_directory(directory, ec) || ec) {
         return false;
     }
-    NewDirectory output{directory};
+    NewDirectory output{directory, {}, false};
+    output.completed.reserve(archive->GetFileList().size());
     u64 copied = 0;
     for (const auto& member : archive->GetFileList()) {
-        const auto path = directory / fs::u8path(member.name);
+        auto path = directory / fs::u8path(member.name);
         auto input = archive->OpenSubFile(member);
         if (!input || !input->IsOpen() || !input->IsGood() || input->GetSize() != member.size) {
             return false;
@@ -257,7 +258,7 @@ bool ExtractTarArchive(const std::string& source, const std::string& new_directo
             !file.Commit()) {
             return false;
         }
-        output.completed.push_back(path);
+        output.completed.push_back(std::move(path));
     }
     output.committed = true;
     return true;
