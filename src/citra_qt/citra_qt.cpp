@@ -2,7 +2,11 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE file included.
 
+#include <algorithm>
+#include <atomic>
 #include <clocale>
+#include <exception>
+#include <limits>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -98,13 +102,17 @@
 #endif
 #include "common/settings.h"
 #include "common/string_util.h"
+#include "common/tar_file.h"
 #include "common/zstd_compression.h"
 #include "core/core.h"
 #include "core/dumping/backend.h"
 #include "core/file_sys/archive_extsavedata.h"
 #include "core/file_sys/archive_source_sd_savedata.h"
+#include "core/file_sys/cia_container.h"
+#include "core/file_sys/ncch_container.h"
 #include "core/frontend/applets/default_applets.h"
 #include "core/hle/service/am/am.h"
+#include "core/hle/service/am/bundle_cia_handler.h"
 #include "core/hle/service/fs/archive.h"
 #include "core/hle/service/nfc/nfc.h"
 #include "core/loader/loader.h"
@@ -1226,6 +1234,8 @@ void GMainWindow::ConnectMenuEvents() {
     // Tools
     connect_menu(ui->action_Compress_ROM_File, &GMainWindow::OnCompressFile);
     connect_menu(ui->action_Decompress_ROM_File, &GMainWindow::OnDecompressFile);
+    connect_menu(ui->action_Create_ROM_Bundle, &GMainWindow::OnCreateBundle);
+    connect_menu(ui->action_Extract_ROM_Bundle, &GMainWindow::OnExtractBundle);
 
     // Help
     connect_menu(ui->action_Open_Log_Folder, []() {
@@ -1472,6 +1482,9 @@ bool GMainWindow::LoadROM(const QString& filename) {
 }
 
 void GMainWindow::BootGame(const QString& filename) {
+    if (bundle_operation_running) {
+        return;
+    }
     if (emu_thread) {
         ShutdownGame();
     }
@@ -2448,6 +2461,9 @@ void GMainWindow::OnMenuBootHomeMenu(u32 region) {
 }
 
 void GMainWindow::InstallCIA(QStringList filepaths) {
+    if (bundle_operation_running) {
+        return;
+    }
     ui->action_Install_CIA->setEnabled(false);
     game_list->SetDirectoryWatcherEnabled(false);
 
@@ -3296,7 +3312,298 @@ void GMainWindow::OnDumpVideo() {
     }
 }
 
+namespace {
+using BundleKind = FileUtil::TarDetail::BundleKind;
+
+QString BundleExtension(BundleKind kind) {
+    switch (kind) {
+    case BundleKind::NCSD:
+        return QStringLiteral("bcci");
+    case BundleKind::NCCH:
+        return QStringLiteral("bcxi");
+    case BundleKind::CIA:
+        return QStringLiteral("bcia");
+    }
+    return {};
+}
+
+// Validate bounded CIA streams without extracting them or installing titles.
+// This checks structure only; authorization is performed at boot/install.
+bool ValidateBundleSources(const std::vector<FileUtil::TarSource>& sources, BundleKind kind,
+                           const FileUtil::TarProgress& progress) {
+    std::optional<u64> base_id;
+    std::vector<u64> cia_ids;
+    for (const auto& source : sources) {
+        if (progress && !progress(0, 0)) {
+            return false;
+        }
+        if (source.name.ends_with(".cia") || source.name.ends_with(".zcia")) {
+            auto file = std::make_unique<FileUtil::IOFile>(source.path, "rb");
+            if (!file->IsOpen() || !file->IsGood()) {
+                return false;
+            }
+            const u64 size = file->GetSize();
+            if (size > std::numeric_limits<std::size_t>::max()) {
+                return false;
+            }
+            auto bounded = std::make_unique<FileUtil::TarIOFile>(
+                std::move(file), 0, static_cast<std::size_t>(size));
+            FileSys::CIAContainer cia;
+            if (cia.LoadBundleMember(std::move(bounded), source.name.ends_with(".zcia")) !=
+                Loader::ResultStatus::Success) {
+                return false;
+            }
+            const u64 id = cia.GetTitleMetadata().GetTitleID();
+            if (std::find(cia_ids.begin(), cia_ids.end(), id) != cia_ids.end() ||
+                Service::AM::GetTitleMediaType(id) != Service::FS::MediaType::SDMC) {
+                return false;
+            }
+            if (kind == BundleKind::CIA) {
+                const auto category = id >> 32;
+                const auto& tmd = cia.GetTitleMetadata();
+                if ((category != 0x00040000 && category != 0x0004000E &&
+                     category != 0x0004008C) || cia.GetTicket().GetConsoleID() != 0 ||
+                    tmd.GetContentCount() == 0 || cia.GetContentOffset() > 8 * 1024 * 1024) {
+                    return false;
+                }
+                for (std::size_t pos = 0; pos < tmd.GetContentCount(); ++pos) {
+                    if (pos > 0xFFFF || tmd.GetContentIndexByPosition(pos) != pos ||
+                        !cia.HasBundleContent(static_cast<u16>(pos))) {
+                        return false;
+                    }
+                    auto content = cia.OpenBundleContent(static_cast<u16>(pos));
+                    NCCH_Header header{};
+                    if (!content || !content->IsOpen() || !content->IsGood() ||
+                        content->ReadAtBytes(&header, sizeof(header), 0) != sizeof(header) ||
+                        header.magic != FileUtil::MakeMagic('N', 'C', 'C', 'H') ||
+                        !header.no_crypto) {
+                        return false;
+                    }
+                }
+            } else if (Service::AM::IsBundleUpdate(id) && !cia.HasBundleContent(0)) {
+                return false;
+            }
+            cia_ids.push_back(id);
+            continue;
+        }
+        auto loader = Loader::GetLoader(source.path);
+        if (!loader || loader->IsFileBundle() ||
+            loader->GetFileType() != (kind == BundleKind::NCSD ? Loader::FileType::CCI
+                                                               : Loader::FileType::CXI) ||
+            loader->IsFileCompressed() !=
+                (source.name.ends_with(".zcci") || source.name.ends_with(".zcxi"))) {
+            return false;
+        }
+        u64 id = 0;
+        bool executable = false;
+        if (loader->ReadProgramId(id) != Loader::ResultStatus::Success ||
+            loader->IsExecutable(executable) != Loader::ResultStatus::Success || !executable) {
+            return false;
+        }
+        base_id = id;
+    }
+    if (kind == BundleKind::CIA) {
+        return !cia_ids.empty();
+    }
+    return base_id && std::all_of(cia_ids.begin(), cia_ids.end(), [base_id](u64 id) {
+               return Service::AM::IsBundleDependency(*base_id, id);
+           });
+}
+} // namespace
+
+void GMainWindow::RunBundleOperation(
+    bool creating, const QString& description,
+    std::function<bool(const std::function<bool(u64, u64)>&)> operation) {
+    if (bundle_operation_running || emu_thread || !ui->action_Install_CIA->isEnabled()) {
+        return;
+    }
+    bundle_operation_running = true;
+    // The worker owns only value-captured paths and atomics, never widgets or
+    // GMainWindow. A nested event loop keeps the UI responsive until completion.
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    auto fraction = std::make_shared<std::atomic_int>(-1);
+    QProgressDialog dialog(description, tr("Cancel"), 0, 1000, this);
+    dialog.setWindowModality(Qt::ApplicationModal);
+    dialog.setMinimumDuration(0);
+    dialog.setAutoClose(false);
+    dialog.setAutoReset(false);
+    dialog.setRange(0, 0);
+    connect(&dialog, &QProgressDialog::canceled, &dialog, [cancelled] {
+        cancelled->store(true);
+    });
+
+    QTimer timer;
+    connect(&timer, &QTimer::timeout, &dialog, [&dialog, fraction] {
+        const int value = fraction->load();
+        if (value >= 0) {
+            dialog.setRange(0, 1000);
+            dialog.setValue(value);
+        }
+    });
+    QEventLoop loop;
+    QFutureWatcher<bool> watcher;
+    connect(&watcher, &QFutureWatcher<bool>::finished, &loop, &QEventLoop::quit);
+    auto future = QtConcurrent::run([operation = std::move(operation), cancelled, fraction] {
+        const FileUtil::TarProgress progress = [cancelled, fraction](u64 written, u64 total) {
+            if (total != 0) {
+                fraction->store(static_cast<int>(1000.0 * static_cast<double>(written) /
+                                                  static_cast<double>(total)));
+            }
+            return !cancelled->load();
+        };
+        try {
+            return operation(progress);
+        } catch (const std::exception& error) {
+            LOG_ERROR(Frontend, "ROM bundle operation failed: {}", error.what());
+            return false;
+        }
+    });
+    watcher.setFuture(future);
+    timer.start(100);
+    dialog.show();
+    if (!watcher.isFinished()) {
+        loop.exec();
+    }
+    // Never abandon a live file operation, even if the nested loop was exited
+    // by application shutdown or the user dismissed the progress dialog.
+    if (!watcher.isFinished()) {
+        cancelled->store(true);
+    }
+    future.waitForFinished();
+    timer.stop();
+    dialog.hide();
+    const bool success = future.result();
+    bundle_operation_running = false;
+    if (success) {
+        if (creating) {
+            game_list->PopulateAsync(UISettings::values.game_dirs);
+        }
+        QMessageBox::information(this, tr("ROM Bundle"),
+                                 creating ? tr("ROM bundle created successfully.")
+                                          : tr("ROM bundle extracted successfully."));
+    } else if (!cancelled->load() && !dialog.wasCanceled()) {
+        QMessageBox::critical(this, tr("ROM Bundle"),
+                              tr("Operation failed. Check the input format, output path and log. "
+                                 "Existing files are not overwritten."));
+    }
+}
+
+void GMainWindow::OnCreateBundle() {
+    if (bundle_operation_running || emu_thread || !ui->action_Install_CIA->isEnabled()) {
+        return;
+    }
+    const auto paths = QFileDialog::getOpenFileNames(
+        this, tr("Select ROM and/or CIA files"), UISettings::values.roms_path,
+        tr("ROM and CIA files") +
+            QStringLiteral(" (*.cci *.3ds *.zcci *.cxi *.app *.zcxi *.cia *.zcia)"));
+    if (paths.isEmpty()) {
+        return;
+    }
+
+    std::vector<FileUtil::TarSource> sources;
+    std::vector<FileUtil::TarDetail::Member> members;
+    unsigned cia_index = 0;
+    for (const auto& path : paths) {
+        const QFileInfo info(path);
+        const auto suffix = info.suffix().toLower();
+        const bool cia = suffix == QStringLiteral("cia") || suffix == QStringLiteral("zcia");
+        const bool rom = suffix == QStringLiteral("cci") || suffix == QStringLiteral("3ds") ||
+                         suffix == QStringLiteral("zcci") || suffix == QStringLiteral("cxi") ||
+                         suffix == QStringLiteral("app") || suffix == QStringLiteral("zcxi");
+        if (!info.isFile() || info.size() <= 0 ||
+            static_cast<u64>(info.size()) > std::numeric_limits<std::size_t>::max() ||
+            (!cia && !rom)) {
+            QMessageBox::critical(this, tr("ROM Bundle"), tr("Invalid input file: %1").arg(path));
+            return;
+        }
+        const QString name =
+            cia ? QStringLiteral("content-%1.%2").arg(++cia_index).arg(suffix)
+                : QStringLiteral("game.%1").arg(suffix);
+        sources.push_back({name.toStdString(), path.toStdString()});
+        members.push_back({name.toStdString(), 0, static_cast<std::size_t>(info.size())});
+    }
+    const auto kind = FileUtil::TarDetail::ClassifyBundle(members);
+    if (!kind || !FileUtil::TarDetail::ValidatePortableNames(members)) {
+        QMessageBox::critical(this, tr("ROM Bundle"),
+                              tr("Select one executable ROM with optional CIA dependencies, "
+                                 "or one or more CIA files without an executable ROM."));
+        return;
+    }
+    const auto extension = BundleExtension(*kind);
+    const auto first = QFileInfo(paths.front());
+    const auto suggested = QDir(first.absolutePath()).filePath(
+        first.completeBaseName() + QStringLiteral(".") + extension);
+    auto destination = QFileDialog::getSaveFileName(
+        this, tr("Create ROM Bundle"), suggested,
+        tr("ROM Bundle") + QStringLiteral(" (*.%1)").arg(extension),
+        nullptr, QFileDialog::DontConfirmOverwrite);
+    if (destination.isEmpty()) {
+        return;
+    }
+    if (QFileInfo(destination).suffix().isEmpty()) {
+        destination += QStringLiteral(".") + extension;
+    }
+    if (QFileInfo(destination).suffix().compare(extension, Qt::CaseInsensitive) != 0) {
+        QMessageBox::critical(this, tr("ROM Bundle"),
+                              tr("The output extension must be .%1.").arg(extension));
+        return;
+    }
+    if (QFileInfo::exists(destination)) {
+        QMessageBox::critical(this, tr("ROM Bundle"), tr("The output file already exists."));
+        return;
+    }
+    RunBundleOperation(true, tr("Creating ROM bundle..."),
+                       [sources = std::move(sources), destination, kind = *kind](
+                           const FileUtil::TarProgress& progress) {
+                           return ValidateBundleSources(sources, kind, progress) &&
+                                  FileUtil::CreateTarArchive(destination.toStdString(), sources,
+                                                             progress);
+                       });
+}
+
+void GMainWindow::OnExtractBundle() {
+    if (bundle_operation_running || emu_thread || !ui->action_Install_CIA->isEnabled()) {
+        return;
+    }
+    const auto source = QFileDialog::getOpenFileName(
+        this, tr("Select ROM Bundle"), UISettings::values.roms_path,
+        tr("ROM Bundle") + QStringLiteral(" (*.bcci *.bcxi *.bcia)"));
+    if (source.isEmpty()) {
+        return;
+    }
+    const auto parent = QFileDialog::getExistingDirectory(
+        this, tr("Select parent directory for extracted files"), QFileInfo(source).absolutePath());
+    if (parent.isEmpty()) {
+        return;
+    }
+    const auto destination =
+        QDir(parent).filePath(QFileInfo(source).completeBaseName() + QStringLiteral("-extracted"));
+    if (QFileInfo::exists(destination)) {
+        QMessageBox::critical(this, tr("ROM Bundle"),
+                              tr("The extraction directory already exists: %1").arg(destination));
+        return;
+    }
+    RunBundleOperation(false, tr("Extracting ROM bundle..."),
+                       [source, destination](const FileUtil::TarProgress& progress) {
+                           auto archive = FileUtil::TarArchive::OpenTarArchive(source.toStdString());
+                           if (!archive) {
+                               return false;
+                           }
+                           const auto kind =
+                               FileUtil::TarDetail::ClassifyBundle(archive->GetFileList());
+                           if (!kind || QFileInfo(source).suffix().compare(
+                                            BundleExtension(*kind), Qt::CaseInsensitive) != 0) {
+                               return false;
+                           }
+                           return FileUtil::ExtractTarArchive(source.toStdString(),
+                                                              destination.toStdString(), progress);
+                       });
+}
+
 void GMainWindow::OnCompressFile() {
+    if (bundle_operation_running) {
+        return;
+    }
     // NOTE: Encrypted files SHOULD NEVER be compressed, otherwise the resulting
     // compressed file will have very poor compression ratios, due to the high
     // entropy caused by encryption. This may cause confusion to the user as they
@@ -3396,6 +3703,9 @@ void GMainWindow::OnCompressFile() {
 }
 
 void GMainWindow::OnDecompressFile() {
+    if (bundle_operation_running) {
+        return;
+    }
 
     QStringList filepaths = QFileDialog::getOpenFileNames(
         this, tr("Load 3DS Compressed ROM Files"), UISettings::values.roms_path,
@@ -3986,7 +4296,7 @@ bool GMainWindow::ConfirmClose() {
 }
 
 void GMainWindow::closeEvent(QCloseEvent* event) {
-    if (!ConfirmClose()) {
+    if (bundle_operation_running || !ConfirmClose()) {
         event->ignore();
         return;
     }
