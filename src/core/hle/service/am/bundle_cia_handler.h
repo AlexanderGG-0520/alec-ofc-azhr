@@ -26,12 +26,20 @@ constexpr bool IsBundleDependency(u64 base_title_id, u64 dependency_title_id) {
            (base_title_id & low_mask) == (dependency_title_id & low_mask);
 }
 
+constexpr bool IsBundleUpdate(u64 title_id) {
+    return (title_id >> 32) == 0x0004000E;
+}
+
 // Session-local parsed dependency catalog. Registration does NOT confer rights.
 // Do not wire these lookups to guest services until authorization is implemented.
 class BundleCIAHandler {
 public:
     bool RegisterBundle(const std::string& filename, u64 base_title_id);
     void Clear();
+
+    // Boot-only update access. Requires a common signed ticket, signed TMD,
+    // content rights, and a matching SHA-256 digest. Never grants DLC rights.
+    std::unique_ptr<FileUtil::IOFileBase> OpenVerifiedUpdate(u64 title_id);
 
     std::vector<u64> List() const;
     bool HasTitle(u64 title_id, FS::MediaType media_type) const;
