@@ -1,6 +1,6 @@
-// Copyright 2017-2025 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2017-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #pragma once
 
@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 #include <boost/serialization/export.hpp>
+#include <boost/serialization/version.hpp>
 #include "audio_core/audio_types.h"
 #include "audio_core/dsp_interface.h"
 #include "common/common_types.h"
@@ -54,3 +55,5 @@ private:
 };
 
 } // namespace AudioCore
+
+BOOST_CLASS_VERSION(AudioCore::DspHle, 1)
