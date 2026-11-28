@@ -134,3 +134,36 @@ TEST_CASE("Bundle identification may allow dependencies without granting access"
     REQUIRE_FALSE(SelectStandaloneRom(std::vector<Member>{{"game.cci", 512, 512},
                                                           {"unknown.bin", 1536, 512}}, true));
 }
+
+
+TEST_CASE("Generated TAR headers round trip through strict reader", "[common][tar]") {
+    const auto header = MakeRegularHeader("game.cci", 513);
+    REQUIRE(header);
+    REQUIRE(ChecksumValid(*header));
+    REQUIRE(Number(std::span{*header}.subspan(124, 12), true) == 513);
+    const auto members = Read({*header, {}, {}, {}, {}});
+    REQUIRE(members);
+    REQUIRE(members->size() == 1);
+    REQUIRE(members->front().name == "game.cci");
+    REQUIRE(members->front().size == 513);
+    const auto large = MakeRegularHeader("large.zcia", std::uint64_t{1} << 33);
+    REQUIRE(large);
+    REQUIRE(ChecksumValid(*large));
+    REQUIRE(Number(std::span{*large}.subspan(124, 12), true) == (std::uint64_t{1} << 33));
+    REQUIRE_FALSE(MakeRegularHeader("game.cci", std::numeric_limits<std::uint64_t>::max()));
+}
+
+TEST_CASE("Portable TAR output rejects aliases and unsafe names", "[common][tar]") {
+    REQUIRE(PortableNameKey("Game.CCI") == "game.cci");
+    for (const auto* name : {"../game.cci", "a/b", "a:b", "a\\b", ".hidden", "game.",
+                             "game ", "CON.cia", "NUL", "COM1.cci", "LPT9.cxi",
+                             "CON .cia", "a?b", "a*b", "a|b", "a<b"}) {
+        REQUIRE_FALSE(PortableNameKey(name));
+        REQUIRE_FALSE(MakeRegularHeader(name, 1));
+    }
+    REQUIRE_FALSE(PortableNameKey(std::string(101, 'a')));
+    REQUIRE_FALSE(ValidatePortableNames(std::vector<Member>{{"game.cci", 0, 1},
+                                                             {"GAME.CCI", 0, 1}}));
+    REQUIRE(ValidatePortableNames(std::vector<Member>{{"game.cci", 0, 1},
+                                                       {"update.cia", 0, 1}}));
+}
