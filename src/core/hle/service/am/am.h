@@ -1213,6 +1213,7 @@ public:
     // Query-only combined view; never modifies the installed title database.
     std::vector<u64_le> GetVisibleProgramList(FS::MediaType media_type);
     std::optional<bool> GetBootBundleUpdateRights(u64 title_id, u32 content_index);
+    bool UsesBootBundleTitle(FS::MediaType media_type, u64 title_id);
 
     /// Refresh title/ticket lists after restoring the service from a savestate.
     void ScanForAllTitles();

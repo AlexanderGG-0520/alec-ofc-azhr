@@ -36,6 +36,7 @@ bool BundleCIAHandler::RegisterBundle(const std::string& filename, u64 base_titl
 
     std::map<u64, FileSys::CIAContainer> pending;
     std::size_t main_count = 0;
+    bool has_dlc = false;
     for (const auto& member : archive->GetFileList()) {
         if (member.name == "metadata") {
             continue;
@@ -64,6 +65,13 @@ bool BundleCIAHandler::RegisterBundle(const std::string& filename, u64 base_titl
             return false;
         }
         const u64 title_id = container.GetTitleMetadata().GetTitleID();
+        if (IsBundleDLC(title_id)) {
+            if (has_dlc) {
+                LOG_ERROR(Service_AM, "Multiple bundled DLC groups are not supported yet");
+                return false;
+            }
+            has_dlc = true;
+        }
         if (!IsBundleDependency(base_title_id, title_id) ||
             GetTitleMediaType(title_id) != FS::MediaType::SDMC ||
             ((title_id >> 32) == 0x0004000E && !container.HasBundleContent(0)) ||

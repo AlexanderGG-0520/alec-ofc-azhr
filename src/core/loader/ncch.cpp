@@ -344,6 +344,11 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
             if (!has_bundled_update && !bundled_dlc_id) {
                 return ResultStatus::ErrorInvalidFormat;
             }
+            if (bundled_dlc_id && Service::AM::HasInstalledBundleDLC(bundled_dlc_id)) {
+                LOG_INFO(Loader, "Using installed DLC instead of bundled DLC {:016X}",
+                         bundled_dlc_id);
+                bundled_dlc_id = 0;
+            }
         }
     }
 
@@ -380,8 +385,8 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
             const auto& update_caps = update_ncch.exheader_header.arm11_system_local_caps;
             if (base_caps.system_mode.Value() != update_caps.system_mode.Value() ||
                 base_caps.n3ds_mode != update_caps.n3ds_mode ||
-                base_caps.enable_l2_cache != update_caps.enable_l2_cache ||
-                base_caps.enable_804MHz_cpu != update_caps.enable_804MHz_cpu ||
+                base_caps.enable_l2_cache.Value() != update_caps.enable_l2_cache.Value() ||
+                base_caps.enable_804MHz_cpu.Value() != update_caps.enable_804MHz_cpu.Value() ||
                 base_caps.core_version != update_caps.core_version) {
                 LOG_ERROR(Loader, "Bundled update changes boot-time hardware capabilities");
                 return ResultStatus::ErrorInvalidFormat;

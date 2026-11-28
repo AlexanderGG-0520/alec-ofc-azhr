@@ -1753,6 +1753,9 @@ Service::FS::MediaType GetTitleMediaType(u64 titleId) {
     if (platform != PLATFORM_CTR)
         return Service::FS::MediaType::NAND;
 
+    if (IsBundleDLC(titleId)) {
+        return Service::FS::MediaType::SDMC;
+    }
     if (category & CATEGORY_SYSTEM || category & CATEGORY_DLP || variation & VARIATION_SYSTEM)
         return Service::FS::MediaType::NAND;
 
@@ -2641,15 +2644,26 @@ void Module::SetBootBundleUpdate(std::shared_ptr<BundleCIAHandler> catalog, u64 
     }
 }
 
-bool Module::UsesBootBundleDLCLocked(FS::MediaType media_type, u64 title_id) const {
-    if (!boot_bundle_catalog || !IsBundleDLC(title_id) || title_id != boot_bundle_dlc_id ||
-        media_type != FS::MediaType::SDMC) {
+bool HasInstalledBundleDLC(u64 title_id) {
+    if (!IsBundleDLC(title_id)) {
         return false;
     }
-    // Never mix installed and bundled DLC content/metadata for one title.
-    return !FileUtil::Exists(GetTitlePath(media_type, title_id)) &&
-           (!Settings::values.is_new_3ds ||
-            !FileUtil::Exists(GetTitlePath(media_type, title_id | 0x20000000)));
+    constexpr auto media = FS::MediaType::SDMC;
+    return FileUtil::Exists(GetTitlePath(media, title_id)) ||
+           (Settings::values.is_new_3ds &&
+            FileUtil::Exists(GetTitlePath(media, title_id | 0x20000000)));
+}
+
+bool Module::UsesBootBundleDLCLocked(FS::MediaType media_type, u64 title_id) const {
+    return boot_bundle_catalog && IsBundleDLC(title_id) && title_id == boot_bundle_dlc_id &&
+           media_type == FS::MediaType::SDMC;
+}
+
+bool Module::UsesBootBundleTitle(FS::MediaType media_type, u64 title_id) {
+    std::scoped_lock lock(boot_bundle_mutex);
+    return boot_bundle_catalog &&
+           (UsesBootBundleDLCLocked(media_type, title_id) ||
+            IsBootBundleUpdateRequest(boot_bundle_title_id, title_id, media_type, 0));
 }
 
 std::optional<std::vector<BundleDLCContentInfo>> Module::GetBootBundleDLCContents(
@@ -2689,6 +2703,9 @@ std::optional<FileSys::TitleMetadata> Module::GetBootBundleUpdateMetadata(
     std::scoped_lock lock(boot_bundle_mutex);
     if (!boot_bundle_catalog || !IsBootBundleUpdateRequest(boot_bundle_title_id, title_id,
                                                            media_type, 0)) {
+        return std::nullopt;
+    }
+    if (!boot_bundle_catalog->HasVerifiedUpdateRights(title_id, 0)) {
         return std::nullopt;
     }
     const auto* metadata = boot_bundle_catalog->GetTitleMetadata(title_id, media_type);
@@ -2766,6 +2783,10 @@ Result GetTitleInfoFromList(Core::System& system, std::span<const u64> title_id_
                 bundle_tmd = module->GetBootBundleUpdateMetadata(media_type, title_id_list[i]);
                 if (!bundle_tmd) {
                     bundle_tmd = module->GetBootBundleDLCMetadata(media_type, title_id_list[i]);
+                }
+                if (!bundle_tmd && module->UsesBootBundleTitle(media_type, title_id_list[i])) {
+                    return Result(ErrorDescription::NotFound, ErrorModule::AM,
+                                  ErrorSummary::InvalidState, ErrorLevel::Permanent);
                 }
             }
             FileSys::TitleMetadata tmd;
@@ -2989,7 +3010,7 @@ void Module::Interface::GetProductCode(Kernel::HLERequestContext& ctx) {
 
     LOG_DEBUG(Service_AM, "title_id={:016X}", title_id);
 
-    if (am->GetBootBundleUpdateMetadata(media_type, title_id)) {
+    if (IsBundleUpdate(title_id) && am->UsesBootBundleTitle(media_type, title_id)) {
         auto content = am->OpenBootBundleUpdate(media_type, title_id, 0);
         if (!content || !content->IsOpen() || !content->IsGood()) {
             IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);

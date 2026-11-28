@@ -135,3 +135,18 @@ TEST_CASE("ROM bundle format labels distinguish containers from compression",
     REQUIRE(std::string_view(GetFileTypeString(FileType::CXI, true, true)) == "NCCH (Bundle)");
     REQUIRE(std::string_view(GetFileTypeString(FileType::CIA, false, true)) == "CIA");
 }
+
+
+TEST_CASE("DLC group byte is independent of application variation", "[core][am][tar]") {
+    constexpr u64 base = 0x0004000000123400;
+    constexpr u64 dlc = 0x0004008C00123402;
+    REQUIRE(IsBundleDependency(base, dlc));
+    REQUIRE(IsBundleDependency(base, 0x0004008C001234FF));
+    REQUIRE_FALSE(IsBundleDependency(base, 0x0004008C00123502));
+    REQUIRE_FALSE(IsBundleDependency(base, 0x0004000E00123402));
+    REQUIRE(IsBundleDLCProgramId(dlc, base));
+    REQUIRE(IsBundleDLCProgramId(dlc, dlc));
+    REQUIRE_FALSE(IsBundleDLCProgramId(dlc, 0x0004008C00123400));
+    REQUIRE_FALSE(IsBundleDLCProgramId(dlc, 0x0004000000123500));
+    REQUIRE(IsValidBootBundleSelection(base, 0, dlc));
+}

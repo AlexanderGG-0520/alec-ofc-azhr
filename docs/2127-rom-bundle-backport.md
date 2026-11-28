@@ -301,3 +301,21 @@ titles or tickets; this is not a transactional install. Host mutation/races
 and certificate-store rollback are not covered. This is the first audit
 increment, not a complete upstream compatibility audit. Full builds and
 signed fixtures remain unverified. AI-assisted changes.
+
+
+## Stage 4c-2a — routing and DLC identity audit
+
+Per https://www.3dbrew.org/wiki/Title_list/DLC the DLC low byte is a group
+index, not the application's variation. Compare remaining low-word identity
+for DLC, keep exact matching for updates. Map CTR DLC to SDMC regardless
+of group bit 1. Reject multiple DLC groups explicitly. Select installed vs
+bundled DLC at boot, not on each query; retained bundled selection remains
+the same on restore. Separate source identity from metadata checks to avoid
+fallback on verification failure. Reverify selected update rights for
+metadata queries. Bound NCCHFile reads at EOF and terminate and validate
+guest ExeFS names before host mod lookup.
+
+Multiple DLC groups, installed-source disappearance, cross-bundle state
+identity, host mutation, compressed wrapper bounds and signed NCCH mod
+override policy remain unresolved. Ordinary DLC media mapping changes too.
+Regression tests added, not executed. AI-assisted changes.

@@ -22,11 +22,13 @@ namespace Service::AM {
 
 // Only application-specific update and DLC titles may enter this catalog.
 constexpr bool IsBundleDependency(u64 base_title_id, u64 dependency_title_id) {
-    constexpr u64 low_mask = 0xFFFFFFFFULL;
     const u64 category = dependency_title_id >> 32;
+    // DLC low byte is a group index, not an application variation.
+    // https://www.3dbrew.org/wiki/Title_list/DLC
+    const u64 mask = category == 0x0004008C ? 0xFFFFFF00ULL : 0xFFFFFFFFULL;
     return (base_title_id >> 32) == 0x00040000 &&
            (category == 0x0004000E || category == 0x0004008C) &&
-           (base_title_id & low_mask) == (dependency_title_id & low_mask);
+           (base_title_id & mask) == (dependency_title_id & mask);
 }
 
 // Exact selected title, SDMC only, index zero only.
@@ -57,6 +59,14 @@ struct BundleDLCContentInfo {
     bool owned;
     bool present;
 };
+
+constexpr bool IsBundleDLCProgramId(u64 dlc, u64 program_id) {
+    return IsBundleDLC(dlc) &&
+           (dlc == program_id || IsBundleDependency(program_id, dlc));
+}
+
+// Installed DLC takes precedence at boot only.
+bool HasInstalledBundleDLC(u64 title_id);
 
 constexpr bool CanOpenBundleDLC(u64 selected_title, u64 requested_title, u32 index) {
     return IsBundleDLC(selected_title) && selected_title == requested_title && index <= 0xFFFF;

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include "bad_word_list.app.romfs.h"
@@ -137,7 +138,8 @@ ResultVal<std::unique_ptr<FileBackend>> NCCHArchive::OpenFile(const Path& path, 
                     return ResultNotFound;
                 }
                 bundled_dlc = true;
-            } else if (am->GetBootBundleUpdateMetadata(media_type, title_id)) {
+            } else if (Service::AM::IsBundleUpdate(title_id) &&
+                       am->UsesBootBundleTitle(media_type, title_id)) {
                 // Stage 3c exposes only content zero for the selected update.
                 // Never combine it with another installed version's extra content.
                 if (openfile_path.content_index != 0) {
@@ -159,9 +161,8 @@ ResultVal<std::unique_ptr<FileBackend>> NCCHArchive::OpenFile(const Path& path, 
 
     if (bundled_dlc) {
         u64_le program_id{};
-        const u64 base_id = 0x0004000000000000ULL | (title_id & 0xFFFFFFFFULL);
         if (ncch_container.ReadProgramId(program_id) != Loader::ResultStatus::Success ||
-            (program_id != title_id && program_id != base_id) ||
+            !Service::AM::IsBundleDLCProgramId(title_id, program_id) ||
             ncch_container.ncch_header.is_executable || !ncch_container.ncch_header.is_data) {
             return ResultNotFound;
         }
@@ -182,7 +183,15 @@ ResultVal<std::unique_ptr<FileBackend>> NCCHArchive::OpenFile(const Path& path, 
         std::vector<u8> buffer;
 
         // Load NCCH .code or icon/banner/logo
-        result = ncch_container.LoadSectionExeFS(openfile_path.exefs_filepath.data(), buffer);
+        std::array<char, 9> section{};
+        std::copy(openfile_path.exefs_filepath.begin(), openfile_path.exefs_filepath.end(),
+                  section.begin());
+        const std::string_view name(section.data());
+        if (name.empty() || name == "." || name == ".." ||
+            name.find_first_of("/\\:") != std::string_view::npos) {
+            return ResultInvalidPath;
+        }
+        result = ncch_container.LoadSectionExeFS(section.data(), buffer);
         if (result == Loader::ResultStatus::Success && Settings::values.apply_region_free_patch &&
             std::memcmp(openfile_path.exefs_filepath.data(), "icon", 4) == 0 &&
             buffer.size() >= sizeof(Loader::SMDH)) {
@@ -333,6 +342,9 @@ ResultVal<std::size_t> NCCHFile::Read(const u64 offset, const std::size_t length
                                       u8* buffer) const {
     LOG_TRACE(Service_FS, "called offset={}, length={}", offset, length);
 
+    if (offset >= file_buffer.size()) {
+        return std::size_t{0};
+    }
     std::size_t available_size = static_cast<std::size_t>(file_buffer.size() - offset);
     std::size_t copy_size = std::min(length, available_size);
     std::memcpy(buffer, file_buffer.data() + offset, copy_size);
