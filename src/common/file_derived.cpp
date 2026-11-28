@@ -741,9 +741,9 @@ struct Z3DSReadIOFile::Z3DSReadIOFileImpl {
     Z3DSReadIOFileImpl() {}
     Z3DSReadIOFileImpl(IOFileBase* file, bool load_metadata = true) {
         curr_file = file;
-        m_good = file->ReadAtBytes(&header, sizeof(header), 0) == sizeof(header);
-        m_good &= header.magic == Z3DSFileHeader::EXPECTED_MAGIC &&
-                  header.version == Z3DSFileHeader::EXPECTED_VERSION;
+        m_good = file && file->IsOpen() && file->IsGood() &&
+                 file->ReadAtBytes(&header, sizeof(header), 0) == sizeof(header) &&
+                 ValidateZ3DSLayout(header, file->GetSize());
 
         if (!m_good) {
             return;
@@ -751,11 +751,22 @@ struct Z3DSReadIOFile::Z3DSReadIOFileImpl {
 
         if (header.metadata_size && load_metadata) {
             std::vector<u8> buff(header.metadata_size);
-            file->ReadAtBytes(buff.data(), buff.size(), header.header_size);
+            if (file->ReadAtBytes(buff.data(), buff.size(), header.header_size) != buff.size()) {
+                m_good = false;
+                return;
+            }
             metadata = Z3DSMetadata(buff);
         }
 
         seekable = ZSTD_seekable_create();
+        if (!seekable) {
+            m_good = false;
+            return;
+        }
+        if (!file->Seek(static_cast<s64>(header.header_size) + header.metadata_size, SEEK_SET)) {
+            m_good = false;
+            return;
+        }
 
         ZSTD_seekable_customFile custom_file{
             .opaque = this,
@@ -775,6 +786,12 @@ struct Z3DSReadIOFile::Z3DSReadIOFileImpl {
     }
 
     int OnZSTDRead(void* buffer, size_t n) {
+        const u64 start = static_cast<u64>(header.header_size) + header.metadata_size;
+        const u64 end = start + header.compressed_size;
+        const u64 pos = curr_file->Tell();
+        if (pos < start || pos > end || n > end - pos) {
+            return -1;
+        }
         const size_t read = curr_file->ReadBytes(reinterpret_cast<uint8_t*>(buffer), n);
         if (read != n) {
             return -1;
@@ -783,16 +800,40 @@ struct Z3DSReadIOFile::Z3DSReadIOFileImpl {
     }
 
     int OnZSTDSeek(long long offset, int origin) {
-        if (origin == SEEK_SET) {
-            offset += static_cast<long long>(header.metadata_size) + header.header_size;
+        const u64 start = static_cast<u64>(header.header_size) + header.metadata_size;
+        const u64 end = start + header.compressed_size;
+        u64 base = 0;
+        switch (origin) {
+        case SEEK_SET:
+            base = start;
+            break;
+        case SEEK_CUR:
+            base = curr_file->Tell();
+            break;
+        case SEEK_END:
+            base = end;
+            break;
+        default:
+            return -1;
         }
-        const bool res = curr_file->Seek(offset, origin);
-        return res ? 0 : -1;
+        if (base < start || base > end) {
+            return -1;
+        }
+        const u64 magnitude = offset < 0 ? static_cast<u64>(-(offset + 1)) + 1
+                                         : static_cast<u64>(offset);
+        if ((offset < 0 && magnitude > base - start) ||
+            (offset >= 0 && magnitude > end - base)) {
+            return -1;
+        }
+        const u64 target = offset < 0 ? base - magnitude : base + magnitude;
+        return curr_file->Seek(static_cast<s64>(target), SEEK_SET) ? 0 : -1;
     }
 
     size_t Read(void* data, std::size_t length) {
-        if (!m_good)
+        if (!m_good || uncompressed_pos >= header.uncompressed_size)
             return 0;
+        length = static_cast<std::size_t>(std::min<u64>(length,
+                                                       header.uncompressed_size - uncompressed_pos));
         size_t result = ZSTD_seekable_decompress(seekable, data, length, uncompressed_pos);
         if (ZSTD_isError(result)) {
             LOG_ERROR(Common_Filesystem, "ZSTD_seekable_decompress() error : {}",
@@ -804,8 +845,9 @@ struct Z3DSReadIOFile::Z3DSReadIOFileImpl {
     }
 
     size_t ReadAt(void* data, std::size_t length, size_t pos) {
-        if (!m_good)
+        if (!m_good || pos >= header.uncompressed_size)
             return 0;
+        length = static_cast<std::size_t>(std::min<u64>(length, header.uncompressed_size - pos));
         // ReadAt should be thread safe, but seekable compression is not,
         // so we are forced to use a lock.
         std::scoped_lock lock(read_mutex);
@@ -834,15 +876,21 @@ struct Z3DSReadIOFile::Z3DSReadIOFileImpl {
         default:
             return false;
         }
-        s64 new_pos = start + off;
-        if (new_pos < 0)
+        if (start < 0 || (off < 0 && off < -start) ||
+            (off > 0 && static_cast<u64>(off) > 0x7FFFFFFFFFFFFFFFULL - static_cast<u64>(start))) {
             return false;
+        }
+        const s64 new_pos = start + off;
         uncompressed_pos = static_cast<u64>(new_pos);
         return true;
     }
 
     void Close() {
-        ZSTD_seekable_free(seekable);
+        if (seekable) {
+            ZSTD_seekable_free(seekable);
+            seekable = nullptr;
+        }
+        m_good = false;
     }
 
     Z3DSFileHeader header{};
