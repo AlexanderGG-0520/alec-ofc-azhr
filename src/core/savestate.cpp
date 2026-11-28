@@ -2,6 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
 #include <chrono>
 #include <sstream>
 #include <cryptopp/hex.h>
@@ -82,10 +83,13 @@ static bool ValidateSaveState(const CSTHeader& header, SaveStateInfo& info, u64 
         return false;
     }
     const std::string revision = fmt::format("{:02x}", fmt::join(header.revision, ""));
-    const std::string build_name =
-        header.zero == 0 ? reinterpret_cast<const char*>(header.build_name.data()) : "";
+    const auto read_header_string = [](const auto& field) {
+        const auto end = std::find(field.begin(), field.end(), u8{0});
+        return std::string(field.begin(), end);
+    };
+    const std::string build_name = header.zero == 0 ? read_header_string(header.build_name) : "";
     const std::string build_version =
-        header.zero_2 == 0 ? reinterpret_cast<const char*>(header.build_version.data()) : "";
+        header.zero_2 == 0 ? read_header_string(header.build_version) : "";
 
     if (revision == Common::g_scm_rev) {
         info.status = SaveStateInfo::ValidationStatus::OK;
@@ -103,7 +107,7 @@ static bool ValidateSaveState(const CSTHeader& header, SaveStateInfo& info, u64 
 std::vector<SaveStateInfo> ListSaveStates(u64 program_id, u64 movie_id) {
     std::vector<SaveStateInfo> result;
     result.reserve(SaveStateSlotCount);
-    for (u32 slot = 0; slot <= SaveStateSlotCount; ++slot) {
+    for (u32 slot = 0; slot < SaveStateSlotCount; ++slot) {
         const auto path = GetSaveStatePath(program_id, movie_id, slot);
         if (!FileUtil::Exists(path)) {
             continue;
@@ -165,6 +169,9 @@ SaveStateInfo GetSaveStateInfo(u64 program_id, u64 movie_id, u32 slot) {
 }
 
 void System::SaveState(u32 slot) const {
+    if (slot >= SaveStateSlotCount) {
+        throw std::runtime_error("Invalid savestate slot");
+    }
     if (app_loader) {
         if (!app_loader->SupportsSaveStates()) {
             throw std::runtime_error("Savestates are not supported by the current application loader (Artic Base).");
@@ -217,6 +224,9 @@ void System::SaveState(u32 slot) const {
 }
 
 void System::LoadState(u32 slot) {
+    if (slot >= SaveStateSlotCount) {
+        throw std::runtime_error("Invalid savestate slot");
+    }
     if (app_loader) {
         if (!app_loader->SupportsSaveStates()) {
             throw std::runtime_error("Savestates are not supported by the current application loader (Artic Base).");
