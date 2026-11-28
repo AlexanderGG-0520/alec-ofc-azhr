@@ -71,7 +71,7 @@ private:
     void SendReply(boost::asio::ip::udp::endpoint endpoint, Packet& reply_packet) {
         const auto data_size = reply_packet.GetPacketDataSize();
         const auto payload = reply_packet.GetPacketData();
-        if (data_size > payload.size()) {
+        if (!IsValidReplyDataSize(data_size)) {
             LOG_ERROR(RPC_Server, "Refusing oversized RPC reply: {}", data_size);
             return;
         }
