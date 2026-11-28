@@ -33,7 +33,7 @@ namespace Vulkan {
 namespace {
 template <typename Function, typename CreateInfo>
 vk::Result CreateNativeSurface(vk::Instance instance, const char* name,
-                               const CreateInfo& info, vk::SurfaceKHR& surface) {
+                              const CreateInfo& info, vk::SurfaceKHR& surface) {
     const auto create = reinterpret_cast<Function>(
         VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr(static_cast<VkInstance>(instance),
                                                           name));
@@ -160,9 +160,8 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::EmuWindow& e
             .hwnd = static_cast<HWND>(window_info.render_surface),
         };
 
-        if ((res = CreateNativeSurface<PFN_vkCreateWin32SurfaceKHR>(instance, "vkCreateWin32SurfaceKHR",
-                                                          win32_ci, surface)) !=
-            vk::Result::eSuccess) {
+        if ((res = CreateNativeSurface<PFN_vkCreateWin32SurfaceKHR>(
+                 instance, "vkCreateWin32SurfaceKHR", win32_ci, surface)) != vk::Result::eSuccess) {
             LOG_CRITICAL(Render_Vulkan, "Failed to initialize Win32 surface: {}",
                          vk::to_string(res));
             UNREACHABLE();
@@ -178,9 +177,8 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::EmuWindow& e
             .window = reinterpret_cast<Window>(window_info.render_surface),
         };
 
-        if ((res = CreateNativeSurface<PFN_vkCreateXlibSurfaceKHR>(instance, "vkCreateXlibSurfaceKHR",
-                                                          xlib_ci, surface)) !=
-            vk::Result::eSuccess) {
+        if ((res = CreateNativeSurface<PFN_vkCreateXlibSurfaceKHR>(
+                 instance, "vkCreateXlibSurfaceKHR", xlib_ci, surface)) != vk::Result::eSuccess) {
             LOG_ERROR(Render_Vulkan, "Failed to initialize Xlib surface: {}", vk::to_string(res));
             UNREACHABLE();
         }
@@ -193,9 +191,8 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::EmuWindow& e
             .surface = static_cast<wl_surface*>(window_info.render_surface),
         };
 
-        if ((res = CreateNativeSurface<PFN_vkCreateWaylandSurfaceKHR>(instance, "vkCreateWaylandSurfaceKHR",
-                                                          wayland_ci, surface)) !=
-            vk::Result::eSuccess) {
+        if ((res = CreateNativeSurface<PFN_vkCreateWaylandSurfaceKHR>(
+                 instance, "vkCreateWaylandSurfaceKHR", wayland_ci, surface)) != vk::Result::eSuccess) {
             LOG_ERROR(Render_Vulkan, "Failed to initialize Wayland surface: {}",
                       vk::to_string(res));
             UNREACHABLE();
@@ -210,9 +207,8 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::EmuWindow& e
             .pLayer = static_cast<const CAMetalLayer*>(window_info.render_surface),
         };
 
-        if ((res = CreateNativeSurface<PFN_vkCreateMetalSurfaceEXT>(instance, "vkCreateMetalSurfaceEXT",
-                                                          macos_ci, surface)) !=
-            vk::Result::eSuccess) {
+        if ((res = CreateNativeSurface<PFN_vkCreateMetalSurfaceEXT>(
+                 instance, "vkCreateMetalSurfaceEXT", macos_ci, surface)) != vk::Result::eSuccess) {
             LOG_CRITICAL(Render_Vulkan, "Failed to initialize MacOS surface: {}",
                          vk::to_string(res));
             UNREACHABLE();
@@ -227,9 +223,8 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::EmuWindow& e
             .window = reinterpret_cast<ANativeWindow*>(window_info.render_surface),
         };
 
-        if ((res = CreateNativeSurface<PFN_vkCreateAndroidSurfaceKHR>(instance, "vkCreateAndroidSurfaceKHR",
-                                                          android_ci, surface)) !=
-            vk::Result::eSuccess) {
+        if ((res = CreateNativeSurface<PFN_vkCreateAndroidSurfaceKHR>(
+                 instance, "vkCreateAndroidSurfaceKHR", android_ci, surface)) != vk::Result::eSuccess) {
             LOG_CRITICAL(Render_Vulkan, "Failed to initialize Android surface: {}",
                          vk::to_string(res));
             UNREACHABLE();
