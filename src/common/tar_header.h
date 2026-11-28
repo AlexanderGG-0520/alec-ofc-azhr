@@ -133,6 +133,94 @@ inline bool FlatName(std::string_view name) {
            });
 }
 
+// Portable extraction names are deliberately stricter than the read-only index.
+// Avoid case-fold aliases, Windows device names, alternate data streams,
+// trailing spaces/dots, and filesystem-dependent Unicode normalization.
+inline std::optional<std::string> PortableNameKey(std::string_view name) {
+    if (!FlatName(name) || name.size() > 100 || name.front() == '.' ||
+        name.back() == '.' || name.back() == ' ') {
+        return std::nullopt;
+    }
+    std::string key;
+    key.reserve(name.size());
+    for (unsigned char c : name) {
+        if (c >= 0x7F || c == '<' || c == '>' || c == '"' || c == '|' ||
+            c == '?' || c == '*') {
+            return std::nullopt;
+        }
+        key.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c));
+    }
+    auto stem = std::string_view{key}.substr(0, key.find('.'));
+    while (!stem.empty() && stem.back() == ' ') {
+        stem.remove_suffix(1);
+    }
+    if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" ||
+        (stem.size() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) &&
+         stem.back() >= '0' && stem.back() <= '9')) {
+        return std::nullopt;
+    }
+    return key;
+}
+
+// Standard USTAR numeric fields; positive GNU base-256 for sizes >= 8 GiB.
+inline bool WriteOctal(std::span<std::uint8_t> field, std::uint64_t value) {
+    if (field.size() < 2) {
+        return false;
+    }
+    std::fill(field.begin(), field.end(), '0');
+    field.back() = 0;
+    for (std::size_t i = field.size() - 1; i > 0; --i) {
+        field[i - 1] = static_cast<std::uint8_t>('0' + value % 8);
+        value /= 8;
+    }
+    return value == 0;
+}
+
+inline std::optional<Block> MakeRegularHeader(std::string_view name, std::uint64_t size) {
+    if (!PortableNameKey(name) || size > std::numeric_limits<std::int64_t>::max()) {
+        return std::nullopt;
+    }
+    Block block{};
+    std::copy(name.begin(), name.end(), block.begin());
+    WriteOctal(std::span{block}.subspan(100, 8), 0644);
+    WriteOctal(std::span{block}.subspan(108, 8), 0);
+    WriteOctal(std::span{block}.subspan(116, 8), 0);
+    auto size_field = std::span{block}.subspan(124, 12);
+    if (!WriteOctal(size_field, size)) {
+        std::fill(size_field.begin(), size_field.end(), 0);
+        for (std::size_t i = size_field.size(); i > 1; --i) {
+            size_field[i - 1] = static_cast<std::uint8_t>(size & 0xFF);
+            size >>= 8;
+        }
+        size_field.front() = 0x80;
+    }
+    WriteOctal(std::span{block}.subspan(136, 12), 0);
+    std::fill_n(block.begin() + 148, 8, ' ');
+    block[156] = '0';
+    constexpr std::array<std::uint8_t, 8> magic{'u', 's', 't', 'a', 'r', 0, '0', '0'};
+    std::copy(magic.begin(), magic.end(), block.begin() + 257);
+    std::uint64_t checksum = 0;
+    for (auto byte : block) {
+        checksum += byte;
+    }
+    WriteOctal(std::span{block}.subspan(148, 7), checksum);
+    return block;
+}
+
+inline bool ValidatePortableNames(std::span<const Member> members) {
+    if (members.empty() || members.size() > MaxFiles) {
+        return false;
+    }
+    std::unordered_set<std::string> names;
+    for (const auto& member : members) {
+        auto key = PortableNameKey(member.name);
+        if (!key || !names.insert(*key).second) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Read is a bounded random-access callback returning true only for a full block.
 // No archive member is published before the complete index has been validated.
 template <typename Read>
