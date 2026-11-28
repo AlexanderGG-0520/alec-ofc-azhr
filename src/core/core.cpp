@@ -973,6 +973,12 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
             custom_tex_manager->FindCustomTextures();
         }
 
+        // The loader survives Shutdown(true), but the AM module does not.
+        // Restore host-backed bundle resources before guest execution resumes.
+        if (app_loader && !app_loader->RestoreHostResources()) {
+            throw std::runtime_error("Failed to restore verified ROM bundle resources");
+        }
+
         // AM lists are derived from host storage, not serialized with the service.
         if (auto am = Service::AM::GetModule(*this)) {
             am->ScanForAllTitles();

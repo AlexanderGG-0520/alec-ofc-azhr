@@ -141,3 +141,26 @@ tickets, repacked CIAs that invalidate signatures/hashes and nonmatching
 title variants remain unsupported. Host file mutation, repeated hash costs,
 actual signed DLC fixtures, sparse list behavior on hardware and full
 compile/service testing remain pending. AI-assisted implementation.
+
+
+## Stage 3d-1 — host session restoration
+
+System::Shutdown(true) retains the AppLoader but destroys AM and other
+services. Retain the selected verified dependency catalog and exact boot
+title IDs in AppLoader_NCCH; normal shutdown destroys the loader. Add a
+default no-op AppLoader::RestoreHostResources hook, invoked after service and
+kernel deserialization, before AM scans and guest execution. The NCCH
+implementation clears the new AM catalog, checks the retained base/title
+relationship, reopens and hashes the exact bundled update, revalidates DLC
+metadata, and republishes the original selection. Failure throws through
+the existing savestate load error path. No guest serialization format change,
+no persistent tickets, and no change to existing LLE restrictions.
+
+This restores the host catalog for the currently booted loader, not an
+identity recorded in the savestate. Cross-bundle states with the same title
+ID, host file mutation/replacement, already serialized file handles, changes
+to installed DLC precedence, hash caching and real save/load testing remain
+unresolved. DLC payload hashes are still checked on open rather than at
+restore. A failed restore can leave a partially deserialized system under
+the existing error handling; this does not implement transactional savestate
+loading. Synthetic selection tests added, not executed. AI-assisted changes.

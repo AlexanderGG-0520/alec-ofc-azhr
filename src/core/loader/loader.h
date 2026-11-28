@@ -117,6 +117,12 @@ public:
      */
     virtual ResultStatus Load(std::shared_ptr<Kernel::Process>& process) = 0;
 
+    // Host-backed resources are not part of the guest savestate. Called after
+    // service deserialization, while the original application loader is retained.
+    virtual bool RestoreHostResources() {
+        return true;
+    }
+
     /**
      * Loads the core version (FIRM title ID low) that this application needs.
      * This function defaults to 0x2 (NATIVE_FIRM) if it can't read the

@@ -81,3 +81,18 @@ TEST_CASE("Bundled DLC access is limited to an exact title and 16-bit index", "[
     REQUIRE_FALSE(catalog.OpenVerifiedDLC(dlc, 0)->IsOpen());
     REQUIRE_FALSE(catalog.OpenVerifiedDLC(dlc, 0x10000)->IsOpen());
 }
+
+
+TEST_CASE("Retained bundle selection cannot change base title or category", "[core][am][tar]") {
+    constexpr u64 base = 0x0004000000123400;
+    constexpr u64 update = 0x0004000E00123400;
+    constexpr u64 dlc = 0x0004008C00123400;
+    REQUIRE(IsValidBootBundleSelection(base, update, dlc));
+    REQUIRE(IsValidBootBundleSelection(base, update, 0));
+    REQUIRE(IsValidBootBundleSelection(base, 0, dlc));
+    REQUIRE_FALSE(IsValidBootBundleSelection(base, 0, 0));
+    REQUIRE_FALSE(IsValidBootBundleSelection(base, dlc, update));
+    REQUIRE_FALSE(IsValidBootBundleSelection(base, 0x0004000E00123500, dlc));
+    REQUIRE_FALSE(IsValidBootBundleSelection(base, update, 0x0004008C00123500));
+    REQUIRE_FALSE(IsValidBootBundleSelection(0x0004001000123400, update, dlc));
+}
