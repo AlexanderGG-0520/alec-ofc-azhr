@@ -1386,9 +1386,9 @@ bool GMainWindow::LoadROM(const QString& filename) {
         QString invalid_format_description =
             tr("The application file format not supported.<br>Please make sure you are using one "
                "of the compatible file formats:<ul><li>Cartridge images: "
-               "<b>.cci/.zcci/.3ds</b></li><li>Installable archives: "
+               "<b>.cci/.zcci/.bcci/.3ds</b></li><li>Installable archives: "
                "<b>.cia/.zcia</b></li><li>Homebrew titles: <b>.3dsx/.z3dsx</b></li><li>NCCH "
-               "containers: <b>.cxi/.zcxi/.app</b></li><li>ELF files: <b>.elf/.axf</b></li></ul>");
+               "containers: <b>.cxi/.zcxi/.bcxi/.app</b></li><li>ELF files: <b>.elf/.axf</b></li></ul>");
 
         switch (result) {
         case Core::System::ResultStatus::ErrorGetLoader:
@@ -4011,13 +4011,15 @@ static bool IsSingleFileDropEvent(const QMimeData* mime) {
     return mime->hasUrls() && mime->urls().length() == 1;
 }
 
-static const std::array<std::string, 11> AcceptedExtensions = {
-    "cci", "cxi", "bin", "3dsx", "app", "elf", "axf", "zcci", "zcxi", "z3dsx", "3ds"};
-
 static bool IsCorrectFileExtension(const QMimeData* mime) {
-    const QString& filename = mime->urls().at(0).toLocalFile();
-    return std::find(AcceptedExtensions.begin(), AcceptedExtensions.end(),
-                     QFileInfo(filename).suffix().toStdString()) != AcceptedExtensions.end();
+    const QString filename = mime->urls().at(0).toLocalFile();
+    if (filename.isEmpty()) {
+        return false;
+    }
+    const QString suffix = QFileInfo(filename).suffix();
+    // Share the game-list/open-dialog extension policy, preserving legacy .bin drops.
+    return GameList::supported_file_extensions.contains(suffix, Qt::CaseInsensitive) ||
+           suffix.compare(QStringLiteral("bin"), Qt::CaseInsensitive) == 0;
 }
 
 static bool IsAcceptableDropEvent(QDropEvent* event) {

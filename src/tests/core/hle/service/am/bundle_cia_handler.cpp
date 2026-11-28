@@ -3,9 +3,11 @@
 // Refer to the LICENSE file included.
 
 #include <limits>
+#include <string_view>
 #include <catch2/catch_test_macros.hpp>
 #include "core/hle/service/am/bundle_cia_handler.h"
 #include "core/hle/service/fs/archive.h"
+#include "core/loader/loader.h"
 
 using namespace Service::AM;
 using Service::FS::MediaType;
@@ -120,4 +122,16 @@ TEST_CASE("Absent bundled updates never confer rights", "[core][am][tar]") {
     REQUIRE_FALSE(handler.HasVerifiedUpdateRights(0x0004000E00123400, 0));
     REQUIRE_FALSE(handler.HasVerifiedUpdateRights(0x0004000E00123400, 1));
     REQUIRE_FALSE(handler.HasVerifiedUpdateRights(0x0004008C00123400, 0));
+}
+
+
+TEST_CASE("ROM bundle format labels distinguish containers from compression",
+          "[core][loader][tar]") {
+    using Loader::FileType;
+    using Loader::GetFileTypeString;
+    REQUIRE(std::string_view(GetFileTypeString(FileType::CCI)) == "NCSD");
+    REQUIRE(std::string_view(GetFileTypeString(FileType::CXI, true)) == "NCCH (Z)");
+    REQUIRE(std::string_view(GetFileTypeString(FileType::CCI, false, true)) == "NCSD (Bundle)");
+    REQUIRE(std::string_view(GetFileTypeString(FileType::CXI, true, true)) == "NCCH (Bundle)");
+    REQUIRE(std::string_view(GetFileTypeString(FileType::CIA, false, true)) == "CIA");
 }

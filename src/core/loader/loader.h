@@ -60,7 +60,7 @@ FileType GuessFromExtension(const std::string& extension);
 /**
  * Convert a FileType into a string which can be displayed to the user.
  */
-const char* GetFileTypeString(FileType type, bool is_compressed = false);
+const char* GetFileTypeString(FileType type, bool is_compressed = false, bool is_bundle = false);
 
 /// Return type for functions in Loader namespace
 enum class ResultStatus {
@@ -303,6 +303,11 @@ public:
     }
 
     virtual bool IsFileCompressed() {
+        return false;
+    }
+
+    // Detected container type, not a filename-extension heuristic.
+    virtual bool IsFileBundle() {
         return false;
     }
 
