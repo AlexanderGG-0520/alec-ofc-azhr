@@ -4,6 +4,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <optional>
 #include <string>
 #include <vector>
 #include "common/common_types.h"
@@ -21,6 +24,20 @@ struct SaveStateInfo {
     std::string build_name;
     std::string build_version;
 };
+
+// First 36 bytes of the existing CST reserved area. No header size change.
+constexpr std::array<u8, 4> BundleStateMarker{'B', 'N', 'D', 1};
+using BundleStateDigest = std::array<u8, 32>;
+inline bool MatchesBundleState(const std::array<u8, 168>& reserved, bool is_bundle,
+                               const std::optional<BundleStateDigest>& digest) {
+    const bool marked = std::equal(BundleStateMarker.begin(), BundleStateMarker.end(),
+                                   reserved.begin());
+    if (!is_bundle) {
+        return !marked;
+    }
+    return marked && digest &&
+           std::equal(digest->begin(), digest->end(), reserved.begin() + BundleStateMarker.size());
+}
 
 constexpr u32 SaveStateSlotCount = 11; // Maximum count of savestate slots
 
