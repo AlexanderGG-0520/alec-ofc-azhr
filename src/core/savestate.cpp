@@ -38,6 +38,25 @@ static_assert(sizeof(CSTHeader) == 256, "CSTHeader should be 256 bytes");
 
 constexpr std::array<u8, 4> header_magic_bytes{{'C', 'S', 'T', 0x1B}};
 
+static bool SetBundleStateIdentity(CSTHeader& header, Loader::AppLoader* loader) {
+    if (!loader || !loader->IsFileBundle()) {
+        return true;
+    }
+    const auto digest = loader->GetBundleStateIdentity();
+    if (!digest) {
+        return false;
+    }
+    std::copy(BundleStateMarker.begin(), BundleStateMarker.end(), header.reserved.begin());
+    std::copy(digest->begin(), digest->end(), header.reserved.begin() + BundleStateMarker.size());
+    return true;
+}
+
+static bool ValidateBundleStateIdentity(const CSTHeader& header, Loader::AppLoader* loader) {
+    const bool bundle = loader && loader->IsFileBundle();
+    return MatchesBundleState(header.reserved, bundle,
+                              bundle ? loader->GetBundleStateIdentity() : std::nullopt);
+}
+
 static std::string GetSaveStatePath(u64 program_id, u64 movie_id, u32 slot) {
     if (movie_id) {
         return fmt::format("{}{:016X}.movie{:016X}.{:02d}.cst",
@@ -152,6 +171,11 @@ void System::SaveState(u32 slot) const {
         }
     }
 
+    CSTHeader header{};
+    if (!SetBundleStateIdentity(header, app_loader.get())) {
+        throw std::runtime_error("Bundle identity unavailable or changed; savestate refused");
+    }
+
     std::ostringstream sstream{std::ios_base::binary};
     // Serialize
     oarchive oa{sstream};
@@ -172,7 +196,6 @@ void System::SaveState(u32 slot) const {
         throw std::runtime_error("Could not open file " + path);
     }
 
-    CSTHeader header{};
     header.filetype = header_magic_bytes;
     header.program_id = title_id;
     std::string rev_bytes;
@@ -208,9 +231,11 @@ void System::LoadState(u32 slot) {
 
     std::vector<u8> decompressed;
     {
-        std::vector<u8> buffer(FileUtil::GetSize(path) - sizeof(CSTHeader));
-
         FileUtil::IOFile file(path, "rb");
+        if (!file.IsOpen() || file.GetSize() < sizeof(CSTHeader) ||
+            file.GetSize() - sizeof(CSTHeader) > std::numeric_limits<std::size_t>::max()) {
+            throw std::runtime_error("Invalid savestate file size");
+        }
 
         // load header
         CSTHeader header;
@@ -226,6 +251,10 @@ void System::LoadState(u32 slot) {
             throw std::runtime_error("Invalid savestate");
         }
 
+        if (!ValidateBundleStateIdentity(header, app_loader.get())) {
+            throw std::runtime_error("Savestate bundle identity mismatch");
+        }
+        std::vector<u8> buffer(static_cast<std::size_t>(file.GetSize() - sizeof(CSTHeader)));
         if (file.ReadBytes(buffer.data(), buffer.size()) != buffer.size()) {
             throw std::runtime_error("Could not read from file at " + path);
         }
@@ -242,6 +271,12 @@ void System::LoadState(u32 slot) {
 }
 
 std::vector<u8> System::SaveStateBuffer() const {
+    CSTHeader header{};
+    if (!SetBundleStateIdentity(header, app_loader.get())) {
+        LOG_ERROR(Core, "Bundle identity unavailable or changed; savestate refused");
+        return {};
+    }
+
     std::ostringstream sstream{std::ios_base::binary};
     // Serialize
     oarchive oa{sstream};
@@ -251,7 +286,6 @@ std::vector<u8> System::SaveStateBuffer() const {
     const auto data = std::span<const u8>{reinterpret_cast<const u8*>(str.data()), str.size()};
     auto buffer = Common::Compression::CompressDataZSTDDefault(data);
 
-    CSTHeader header{};
     header.filetype = header_magic_bytes;
     header.program_id = title_id;
     std::string rev_bytes;
@@ -301,6 +335,11 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
         LOG_ERROR(Core,
                   "Save state file created from a different revision (core: {}, savestate: {})",
                   Common::g_scm_rev, revision);
+        return false;
+    }
+
+    if (!ValidateBundleStateIdentity(header, app_loader.get())) {
+        LOG_ERROR(Core, "Savestate bundle identity mismatch");
         return false;
     }
 

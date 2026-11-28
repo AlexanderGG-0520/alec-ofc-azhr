@@ -319,3 +319,28 @@ Multiple DLC groups, installed-source disappearance, cross-bundle state
 identity, host mutation, compressed wrapper bounds and signed NCCH mod
 override policy remain unresolved. Ordinary DLC media mapping changes too.
 Regression tests added, not executed. AI-assisted changes.
+
+
+## Stage 4c-2b — Z3DS bounds and CST bundle identity
+
+Validate Z3DS header/metadata/compressed extent before allocation or decoder
+initialization, cap metadata at 1 MiB, bound compressed callbacks and
+uncompressed reads, guard signed seek arithmetic and repeated close. Limit
+NCCH wrapper nesting and reject repeated compression. These checks also
+apply to ordinary Z3DS files.
+
+Bind bundle savestates to SHA-256 of the exact outer path, selected update/DLC
+IDs and complete TAR bytes. Capture at boot, rehash before save/load and
+during host resource restoration. Reserve 36 bytes of the existing 256-byte
+CST header for a marker and digest; keep serialization payload unchanged.
+Reject unmarked old bundle states, marked states on ordinary ROMs, changed
+or relocated bundles and sessions selecting an external installed update or
+a competing installed DLC group. Ordinary unmarked CST behavior unchanged.
+Check file length before allocating the load buffer.
+
+Full archive hashing adds boot/save/load latency; no cached shortcut.
+This is not a transactional or authenticated state format, and cannot prevent
+concurrent host replacement during reads, changes to unrelated installed
+content or mods, or legacy binaries ignoring the marker. Decoder seek-table
+allocation bounds beyond the wrapper extent remain to audit. Tests added,
+not executed; full build and real signed/seekable fixtures pending. AI-assisted.

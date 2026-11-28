@@ -3,6 +3,8 @@
 // Refer to the license.txt file included.
 
 #include <algorithm>
+#include <limits>
+#include <cryptopp/sha.h>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -296,6 +298,8 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
     boot_bundle_base_id = 0;
     boot_bundle_update_id = 0;
     boot_bundle_dlc_id = 0;
+    boot_bundle_digest.reset();
+    bundle_uses_external_dependency = false;
 
     ResultStatus result = base_ncch.Load();
     if (result != ResultStatus::Success)
@@ -347,6 +351,7 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
             if (bundled_dlc_id && Service::AM::HasInstalledBundleDLC(bundled_dlc_id)) {
                 LOG_INFO(Loader, "Using installed DLC instead of bundled DLC {:016X}",
                          bundled_dlc_id);
+                bundle_uses_external_dependency = true;
                 bundled_dlc_id = 0;
             }
         }
@@ -359,6 +364,7 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
         result = update_ncch.Load();
         if (result == ResultStatus::Success) {
             overlay_ncch = &update_ncch;
+            bundle_uses_external_dependency = base_ncch.IsFileBundle();
         } else if (has_bundled_update) {
             auto content = bundle_dependencies->OpenVerifiedUpdate(update_tid);
             u32_le magic{};
@@ -417,6 +423,9 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
         boot_bundle_dlc_id = bundled_dlc_id;
         am->SetBootBundleUpdate(boot_bundle_catalog, boot_bundle_update_id, boot_bundle_dlc_id);
     }
+    if (base_ncch.IsFileBundle() && !bundle_uses_external_dependency) {
+        boot_bundle_digest = ComputeBundleStateIdentity();
+    }
     system.ArchiveManager().RegisterSelfNCCH(*this);
 
     ParseRegionLockoutInfo(ncch_program_id);
@@ -424,7 +433,51 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
     return ResultStatus::Success;
 }
 
+std::optional<std::array<u8, 32>> AppLoader_NCCH::ComputeBundleStateIdentity() {
+    FileUtil::IOFile archive(filepath, "rb");
+    if (!archive.IsOpen() || !archive.IsGood()) {
+        return std::nullopt;
+    }
+    const u64 size = archive.GetSize();
+    if (size == 0 || size > std::numeric_limits<std::size_t>::max()) {
+        return std::nullopt;
+    }
+    CryptoPP::SHA256 hash;
+    // Serialized file handles retain paths. Bind to the exact path and selection.
+    const std::array<u64_le, 3> identity{static_cast<u64>(filepath.size()),
+                                         boot_bundle_update_id, boot_bundle_dlc_id};
+    hash.Update(reinterpret_cast<const u8*>(identity.data()), sizeof(identity));
+    hash.Update(reinterpret_cast<const u8*>(filepath.data()), filepath.size());
+    std::vector<u8> buffer(1024 * 1024);
+    for (u64 offset = 0; offset < size;) {
+        const auto count = static_cast<std::size_t>(std::min<u64>(buffer.size(), size - offset));
+        if (archive.ReadAtBytes(buffer.data(), count, static_cast<std::size_t>(offset)) != count) {
+            return std::nullopt;
+        }
+        hash.Update(buffer.data(), count);
+        offset += count;
+    }
+    if (!archive.IsGood() || archive.GetSize() != size) {
+        return std::nullopt;
+    }
+    std::array<u8, 32> digest{};
+    hash.Final(digest.data());
+    return digest;
+}
+
+std::optional<std::array<u8, 32>> AppLoader_NCCH::GetBundleStateIdentity() {
+    if (!is_loaded || !base_ncch.IsFileBundle() || !boot_bundle_digest ||
+        bundle_uses_external_dependency) {
+        return std::nullopt;
+    }
+    const auto current = ComputeBundleStateIdentity();
+    return current == boot_bundle_digest ? current : std::nullopt;
+}
+
 bool AppLoader_NCCH::RestoreHostResources() {
+    if (base_ncch.IsFileBundle() && !GetBundleStateIdentity()) {
+        return false;
+    }
     if (!boot_bundle_catalog) {
         return true;
     }

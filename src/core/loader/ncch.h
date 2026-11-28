@@ -43,6 +43,7 @@ public:
 
     ResultStatus Load(std::shared_ptr<Kernel::Process>& process) override;
     bool RestoreHostResources() override;
+    std::optional<std::array<u8, 32>> GetBundleStateIdentity() override;
 
     std::pair<std::optional<u32>, ResultStatus> LoadCoreVersion() override;
 
@@ -117,6 +118,9 @@ private:
     u64 boot_bundle_base_id = 0;
     u64 boot_bundle_update_id = 0;
     u64 boot_bundle_dlc_id = 0;
+    std::optional<std::array<u8, 32>> boot_bundle_digest;
+    bool bundle_uses_external_dependency = false;
+    std::optional<std::array<u8, 32>> ComputeBundleStateIdentity();
 
     std::vector<u32> preferred_regions;
 
