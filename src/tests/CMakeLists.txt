@@ -10,6 +10,7 @@ add_executable(tests
     input_common/mouse.cpp
     ../input_common/mouse.cpp
     core/core_timing.cpp
+    core/arm/fastinterp.cpp
     core/file_sys/path_parser.cpp
     core/file_sys/certificate.cpp
     core/file_sys/bundle_cia.cpp
