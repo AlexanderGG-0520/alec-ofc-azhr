@@ -152,6 +152,18 @@ Loader::ResultStatus CIAContainer::LoadBundleMember(std::unique_ptr<FileUtil::IO
     return Loader::ResultStatus::Success;
 }
 
+bool CIAContainer::HasBundleContent(u16 index) const {
+    if (!bundle_file) {
+        return false;
+    }
+    for (const auto& content : bundle_contents) {
+        if (content.index == index) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::unique_ptr<FileUtil::IOFileBase> CIAContainer::OpenBundleContent(u16 index) const {
     if (bundle_file) {
         for (const auto& content : bundle_contents) {
