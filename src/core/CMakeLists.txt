@@ -224,6 +224,8 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     hle/service/act/act_u.h
     hle/service/am/am.cpp
     hle/service/am/am.h
+    hle/service/am/bundle_cia_handler.cpp
+    hle/service/am/bundle_cia_handler.h
     hle/service/am/am_app.cpp
     hle/service/am/am_app.h
     hle/service/am/am_net.cpp
