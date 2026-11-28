@@ -33,3 +33,20 @@ NCCHContainer now opens a single flat CCI/3DS or CXI/APP member (including ZCCI/
 Only a single ROM and optional `metadata` member are accepted at this stage. Metadata is not interpreted or trusted. Other visible members (including CIA/ZCIA dependencies) and ambiguous ROM selection are rejected until AM integration; this intentionally avoids booting a base title without its bundled update. Recognize .bcci/.bcxi extensions without extension-only fallback for invalid bundles. .bcia, bundled title registration, front-end filters/labels, creation, extraction and updated icon/title selection are deferred. This is narrower than upstream #2369.
 
 Synthetic selection cases added. Full build, actual Z3DS/TAR reader and loader integration, save-state roundtrip, encrypted input regression, installed update overlay, and Android/desktop boot tests remain pending. AI-assisted implementation.
+
+
+## Stage 3a — bounded CIA/ZCIA member reader
+
+This preparatory AM stage adds a separate read-only CIA member API, not live
+registration. It checks the complete section layout and allocation limits,
+unwraps a bounded ZCIA with the expected CIA magic (upstream #2679), rejects
+encrypted CIA contents and mismatched ticket/TMD title IDs, and maps present
+TMD chunks by actual content index with checked offsets. Duplicate/out-of-order
+indices, unmatched bitmap entries and inconsistent content lengths fail closed.
+No installation, rights grant, ticket persistence or signature-policy changes.
+The stage 2 restriction on dependencies remains until AM and FS consumers are
+connected. A successful parse is not proof of authenticity or authorization.
+Existing Z3DS decoder and ticket parser remain dependencies; their full
+malformed-input audit, actual CIA/ZCIA fixtures, read-only nested IO/serialization,
+signature and permission checks, and build/test execution remain pending.
+AI-assisted implementation.
