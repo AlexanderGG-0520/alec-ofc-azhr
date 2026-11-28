@@ -44,3 +44,12 @@ TEST_CASE("Unloaded CIA has no bundle content", "[core][am][tar]") {
     REQUIRE_FALSE(container.HasBundleContent(0));
     REQUIRE_FALSE(container.HasBundleContent(0xFFFF));
 }
+
+
+TEST_CASE("Verified update access does not expose missing titles or DLC", "[core][am][tar]") {
+    BundleCIAHandler handler;
+    REQUIRE(IsBundleUpdate(0x0004000E00123400));
+    REQUIRE_FALSE(IsBundleUpdate(0x0004008C00123400));
+    REQUIRE_FALSE(handler.OpenVerifiedUpdate(0x0004000E00123400)->IsOpen());
+    REQUIRE_FALSE(handler.OpenVerifiedUpdate(0x0004008C00123400)->IsOpen());
+}

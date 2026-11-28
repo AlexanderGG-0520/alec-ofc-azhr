@@ -14,6 +14,7 @@
 #include "common/settings.h"
 #include "common/string_util.h"
 #include "common/swap.h"
+#include "common/tar_file.h"
 #include "core/core.h"
 #include "core/file_sys/ncch_container.h"
 #include "core/file_sys/title_metadata.h"
@@ -21,6 +22,7 @@
 #include "core/hle/kernel/process.h"
 #include "core/hle/kernel/resource_limit.h"
 #include "core/hle/service/am/am.h"
+#include "core/hle/service/am/bundle_cia_handler.h"
 #include "core/hle/service/cfg/cfg.h"
 #include "core/hle/service/fs/archive.h"
 #include "core/hle/service/fs/fs_user.h"
@@ -294,20 +296,80 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
     if (result != ResultStatus::Success)
         return result;
 
-    ReadProgramId(ncch_program_id);
+    if (ReadProgramId(ncch_program_id) != ResultStatus::Success) {
+        return ResultStatus::ErrorInvalidFormat;
+    }
     std::string program_id{fmt::format("{:016X}", ncch_program_id)};
 
     LOG_INFO(Loader, "Program ID: {}", program_id);
 
-    bool is_dlp_child = (ncch_program_id & 0xFFFFFFFF00000000) == DLP_CHILD_TID_HIGH;
+    const bool is_dlp_child = (ncch_program_id & 0xFFFFFFFF00000000) == DLP_CHILD_TID_HIGH;
+    const u64 update_tid = (ncch_program_id & 0xFFFFFFFFULL) | UPDATE_TID_HIGH;
+    Service::AM::BundleCIAHandler bundle_dependencies;
+    bool has_bundled_update = false;
+
+    if (base_ncch.IsFileBundle()) {
+        auto archive = FileUtil::TarArchive::OpenTarArchive(filepath);
+        if (!archive) {
+            return ResultStatus::ErrorInvalidFormat;
+        }
+        if (!FileUtil::TarDetail::SelectStandaloneRom(archive->GetFileList())) {
+            // A dependency bundle must not silently boot its base ROM. Until AM/FS
+            // rights and listing are integrated, only one matching update is accepted.
+            if (is_dlp_child || !bundle_dependencies.RegisterBundle(filepath, ncch_program_id)) {
+                return ResultStatus::ErrorInvalidFormat;
+            }
+            const auto titles = bundle_dependencies.List();
+            if (titles.size() != 1 || titles.front() != update_tid ||
+                !bundle_dependencies.HasContent(update_tid, Service::FS::MediaType::SDMC, 0)) {
+                LOG_ERROR(Loader, "Bundle contains unsupported or missing dependencies");
+                return ResultStatus::ErrorInvalidFormat;
+            }
+            has_bundled_update = true;
+        }
+    }
 
     if (!is_dlp_child) {
-        u64 update_tid = (ncch_program_id & 0xFFFFFFFFULL) | UPDATE_TID_HIGH;
-        update_ncch.OpenFile(
-            Service::AM::GetTitleContentPath(Service::FS::MediaType::SDMC, update_tid));
+        const auto installed_path =
+            Service::AM::GetTitleContentPath(Service::FS::MediaType::SDMC, update_tid);
+        update_ncch.OpenFile(installed_path);
         result = update_ncch.Load();
         if (result == ResultStatus::Success) {
             overlay_ncch = &update_ncch;
+        } else if (has_bundled_update) {
+            auto content = bundle_dependencies.OpenVerifiedUpdate(update_tid);
+            u32_le magic{};
+            if (!content->IsOpen() || !content->IsGood() ||
+                content->ReadAtBytes(&magic, sizeof(magic), 0x100) != sizeof(magic) ||
+                magic != FileUtil::MakeMagic('N', 'C', 'C', 'H')) {
+                return ResultStatus::ErrorInvalidFormat;
+            }
+            update_ncch = FileSys::NCCHContainer(std::move(content), installed_path);
+            result = update_ncch.Load();
+            if (result != ResultStatus::Success) {
+                return result;
+            }
+            u64_le update_program_id{};
+            if (update_ncch.ReadProgramId(update_program_id) != ResultStatus::Success ||
+                (update_program_id != update_tid && update_program_id != ncch_program_id) ||
+                !update_ncch.ncch_header.is_executable || !update_ncch.HasExHeader()) {
+                return ResultStatus::ErrorInvalidFormat;
+            }
+
+            // System::Load has already selected its kernel/memory configuration
+            // using the base ROM. Reject bundled updates that would change it.
+            const auto& base_caps = base_ncch.exheader_header.arm11_system_local_caps;
+            const auto& update_caps = update_ncch.exheader_header.arm11_system_local_caps;
+            if (base_caps.system_mode.Value() != update_caps.system_mode.Value() ||
+                base_caps.n3ds_mode != update_caps.n3ds_mode ||
+                base_caps.enable_l2_cache != update_caps.enable_l2_cache ||
+                base_caps.enable_804MHz_cpu != update_caps.enable_804MHz_cpu ||
+                base_caps.core_version != update_caps.core_version) {
+                LOG_ERROR(Loader, "Bundled update changes boot-time hardware capabilities");
+                return ResultStatus::ErrorInvalidFormat;
+            }
+            overlay_ncch = &update_ncch;
+            LOG_INFO(Loader, "Using verified bundled update {:016X}", update_tid);
         }
     }
 
@@ -390,6 +452,9 @@ ResultStatus AppLoader_NCCH::DumpRomFS(const std::string& target_path) {
 }
 
 ResultStatus AppLoader_NCCH::DumpUpdateRomFS(const std::string& target_path) {
+    if (overlay_ncch == &update_ncch && update_ncch.IsFileBundle()) {
+        return update_ncch.DumpRomFS(target_path);
+    }
     u64 program_id;
     ReadProgramId(program_id);
     u64 update_tid = (program_id & 0xFFFFFFFFULL) | UPDATE_TID_HIGH;

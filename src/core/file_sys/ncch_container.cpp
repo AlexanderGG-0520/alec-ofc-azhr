@@ -184,7 +184,7 @@ std::unique_ptr<FileUtil::IOFileBase> NCCHContainer::AutoOpenNCCHNCSD(
     if (!wrapped && !in_file->GetType().HasType(FileUtil::IOType::Type::TarIOFile)) {
         auto tar = FileUtil::TarArchive::OpenTarArchive(in_file->OpenCopy());
         if (tar) {
-            const auto rom = FileUtil::TarDetail::SelectStandaloneRom(tar->GetFileList());
+            const auto rom = FileUtil::TarDetail::SelectStandaloneRom(tar->GetFileList(), true);
             if (rom) {
                 auto member = tar->OpenSubFile(rom->name);
                 if (member->IsGood() && member->IsOpen()) {
@@ -213,6 +213,10 @@ NCCHContainer::NCCHContainer(const std::string& filepath, u32 ncch_offset, u32 p
     : partition(partition), filepath(filepath) {
     file = AutoOpenNCCHNCSD(filepath);
 }
+
+NCCHContainer::NCCHContainer(std::unique_ptr<FileUtil::IOFileBase> source,
+                             const std::string& logical_path)
+    : filepath(logical_path), file(std::move(source)) {}
 
 Loader::ResultStatus NCCHContainer::OpenFile(const std::string& filepath_, u32 ncch_offset_,
                                              u32 partition_) {
