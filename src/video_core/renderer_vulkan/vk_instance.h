@@ -251,6 +251,13 @@ public:
         return triangle_fan_supported;
     }
 
+    // Returns true when shaderStorageImageMultisample, sampleRateShading,
+    // VK_KHR_create_renderpass2, VK_KHR_depth_stencil_resolve
+    bool IsMultiSampleSupported() const {
+        return features.shaderStorageImageMultisample && features.sampleRateShading &&
+               create_renderpass2 && depth_stencil_resolve;
+    }
+
     /// Returns true if dynamic indices can be used inside shaders.
     bool IsImageArrayDynamicIndexSupported() const {
         return features.shaderSampledImageArrayDynamicIndexing;
@@ -330,6 +337,8 @@ protected:
     bool index_type_uint8{};
     bool fragment_shader_interlock{};
     bool image_format_list{};
+    bool create_renderpass2{};
+    bool depth_stencil_resolve{};
     bool pipeline_creation_cache_control{};
     bool fragment_shader_barycentric{};
     bool shader_stencil_export{};
