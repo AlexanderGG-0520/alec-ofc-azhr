@@ -565,7 +565,7 @@ endif()
 
 # FastInterp's dispatch loop requires GCC/Clang computed goto; MSVC builds
 # fall back to DynCom when the JIT is off.
-if (NOT MSVC)
+if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_definitions(citra_core PUBLIC HAVE_FASTINTERP)
     target_sources(citra_core PRIVATE
         arm/fastinterp/fastinterp.cpp
@@ -575,6 +575,9 @@ if (NOT MSVC)
         arm/fastinterp/fastinterp_flags.h
         arm/fastinterp/fastinterp_types.h
     )
+    if (NOT ("x86_64" IN_LIST ARCHITECTURE OR "arm64" IN_LIST ARCHITECTURE))
+        target_sources(citra_core PRIVATE arm/dynarmic/arm_tick_counts.cpp)
+    endif()
 endif()
 
 if (CITRA_USE_PRECOMPILED_HEADERS)
