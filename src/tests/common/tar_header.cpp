@@ -11,6 +11,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include "common/tar_header.h"
 #include "common/tar_file.h"
+#include "common/file_derived.h"
+#include "core/savestate.h"
 
 using namespace FileUtil::TarDetail;
 
@@ -272,4 +274,36 @@ TEST_CASE("Bundle creation classification chooses exactly one outer format", "[c
     REQUIRE_FALSE(ClassifyBundle(std::vector<Member>{{"nested.bcia", 0, 1}}));
     REQUIRE_FALSE(ClassifyBundle(std::vector<Member>{{"metadata", 0, 1}}));
     REQUIRE_FALSE(ClassifyBundle(std::vector<Member>{{"game.cci", 0, 0}}));
+}
+
+
+TEST_CASE("Z3DS layout bounds metadata and compressed data", "[common][tar][z3ds]") {
+    FileUtil::Z3DSFileHeader h{};
+    h.header_size = sizeof(h);
+    h.metadata_size = 16;
+    h.compressed_size = 100;
+    h.uncompressed_size = 200;
+    REQUIRE(FileUtil::ValidateZ3DSLayout(h, 148));
+    REQUIRE_FALSE(FileUtil::ValidateZ3DSLayout(h, 147));
+    REQUIRE_FALSE(FileUtil::ValidateZ3DSLayout(h, 149));
+    h.metadata_size = 0xFFFFFFFF;
+    REQUIRE_FALSE(FileUtil::ValidateZ3DSLayout(h, 148));
+    h.metadata_size = 16;
+    h.uncompressed_size = 0x8000000000000000ULL;
+    REQUIRE_FALSE(FileUtil::ValidateZ3DSLayout(h, 148));
+}
+
+TEST_CASE("CST bundle marker requires matching identity", "[core][savestate][tar]") {
+    std::array<u8, 168> reserved{};
+    Core::BundleStateDigest digest{};
+    digest[0] = 42;
+    REQUIRE(Core::MatchesBundleState(reserved, false, std::nullopt));
+    REQUIRE_FALSE(Core::MatchesBundleState(reserved, true, digest));
+    std::copy(Core::BundleStateMarker.begin(), Core::BundleStateMarker.end(), reserved.begin());
+    std::copy(digest.begin(), digest.end(), reserved.begin() + Core::BundleStateMarker.size());
+    REQUIRE(Core::MatchesBundleState(reserved, true, digest));
+    REQUIRE_FALSE(Core::MatchesBundleState(reserved, false, std::nullopt));
+    REQUIRE_FALSE(Core::MatchesBundleState(reserved, true, std::nullopt));
+    digest[0]++;
+    REQUIRE_FALSE(Core::MatchesBundleState(reserved, true, digest));
 }
