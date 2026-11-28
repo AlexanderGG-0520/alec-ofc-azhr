@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.ui
 
@@ -45,8 +45,8 @@ import org.citra.citra_emu.features.settings.model.AbstractIntSetting
 import org.citra.citra_emu.features.settings.model.AbstractSetting
 import org.citra.citra_emu.features.settings.model.AbstractShortSetting
 import org.citra.citra_emu.features.settings.model.AbstractStringSetting
-import org.citra.citra_emu.features.settings.model.FloatSetting
-import org.citra.citra_emu.features.settings.model.ScaledFloatSetting
+import org.citra.citra_emu.features.settings.model.PlainFloatSetting
+import org.citra.citra_emu.features.settings.model.ScaledFloatValueSetting
 import org.citra.citra_emu.features.settings.model.view.DateTimeSetting
 import org.citra.citra_emu.features.settings.model.view.InputBindingSetting
 import org.citra.citra_emu.features.settings.model.view.MultiChoiceSetting
@@ -358,7 +358,7 @@ class SettingsAdapter(private val fragmentView: SettingsFragmentView, public val
         val sliderBinding = DialogSliderBinding.inflate(inflater)
         textInputLayout = sliderBinding.textInput
         textSliderValue = sliderBinding.textValue
-        if (item.setting is FloatSetting) {
+        if (item.setting is PlainFloatSetting) {
             textSliderValue?.let {
                 it.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
                 it.setText(sliderProgress.toString())
@@ -376,7 +376,7 @@ class SettingsAdapter(private val fragmentView: SettingsFragmentView, public val
             textSliderValue?.addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable) {
                     var textValue = s.toString().toFloatOrNull()
-                    if (item.setting !is FloatSetting) {
+                    if (item.setting !is PlainFloatSetting) {
                         textValue = textValue?.roundToInt()?.toFloat()
                     }
                     if (textValue == null || textValue < valueFrom || textValue > valueTo) {
@@ -394,7 +394,7 @@ class SettingsAdapter(private val fragmentView: SettingsFragmentView, public val
             addOnChangeListener { _: Slider, value: Float, _: Boolean ->
                 sliderProgress = (value * 100).roundToInt().toFloat() / 100f
                 var sliderString = sliderProgress.toString()
-                if (item.setting !is FloatSetting) {
+                if (item.setting !is PlainFloatSetting) {
                     sliderString = sliderProgress.roundToInt().toString()
                     if (textSliderValue?.text.toString() != sliderString) {
                         textSliderValue?.setText(sliderString)
@@ -418,12 +418,12 @@ class SettingsAdapter(private val fragmentView: SettingsFragmentView, public val
             .setNegativeButton(android.R.string.cancel, defaultCancelListener)
             .setNeutralButton(R.string.slider_default) { dialog: DialogInterface, which: Int ->
                 sliderBinding.slider?.value = when (item.setting) {
-                    is ScaledFloatSetting -> {
-                        val scaledSetting = item.setting as ScaledFloatSetting
+                    is ScaledFloatValueSetting -> {
+                        val scaledSetting = item.setting as ScaledFloatValueSetting
                         scaledSetting.defaultValue * scaledSetting.scale
                     }
 
-                    is FloatSetting -> (item.setting as FloatSetting).defaultValue
+                    is PlainFloatSetting -> (item.setting as PlainFloatSetting).defaultValue as Float
 
                     else -> item.defaultValue ?: 0f
                 }
@@ -604,7 +604,7 @@ class SettingsAdapter(private val fragmentView: SettingsFragmentView, public val
                     is AbstractBooleanSetting -> setting.boolean = setting.defaultValue as Boolean
 
                     is AbstractFloatSetting -> {
-                        if (setting is ScaledFloatSetting) {
+                        if (setting is ScaledFloatValueSetting) {
                             setting.float = setting.defaultValue * setting.scale
                         } else {
                             setting.float = setting.defaultValue as Float

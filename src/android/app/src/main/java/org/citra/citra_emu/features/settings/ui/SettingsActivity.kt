@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.ui
 
@@ -29,6 +29,7 @@ import org.citra.citra_emu.databinding.ActivitySettingsBinding
 import org.citra.citra_emu.features.settings.model.BooleanSetting
 import org.citra.citra_emu.features.settings.model.FloatSetting
 import org.citra.citra_emu.features.settings.model.IntSetting
+import org.citra.citra_emu.features.settings.model.IntListSetting
 import org.citra.citra_emu.features.settings.model.ScaledFloatSetting
 import org.citra.citra_emu.features.settings.model.Settings
 import org.citra.citra_emu.features.settings.model.SettingsViewModel
@@ -66,7 +67,13 @@ class SettingsActivity :
         val launcher = intent
         val gameID = launcher.getStringExtra(ARG_GAME_ID)
         val menuTag = launcher.getStringExtra(ARG_MENU_TAG)
-        presenter.onCreate(savedInstanceState, menuTag!!, gameID!!)
+        presenter.onCreate(savedInstanceState, menuTag ?: SettingsFile.FILE_NAME_CONFIG, gameID.orEmpty())
+        // Per-title persistence is not implemented yet; never publish its edits globally.
+        if (!gameID.isNullOrEmpty()) {
+            showToastMessage("Game-specific settings are not available yet.", false)
+            finish()
+            return
+        }
 
         // Show "Back" button in the action bar for navigation
         setSupportActionBar(binding.toolbarSettings)
@@ -127,7 +134,7 @@ class SettingsActivity :
 
     override fun onStart() {
         super.onStart()
-        presenter.onStart()
+        if (!isFinishing) presenter.onStart()
     }
 
     /**
@@ -218,6 +225,7 @@ class SettingsActivity :
         ScaledFloatSetting.clear()
         IntSetting.clear()
         StringSetting.clear()
+        IntListSetting.clear()
 
         // Delete settings file because the user may have changed values that do not exist in the UI
         val settingsFile = SettingsFile.getSettingsFile(SettingsFile.FILE_NAME_CONFIG)

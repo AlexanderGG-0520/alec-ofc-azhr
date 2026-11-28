@@ -10,8 +10,8 @@ enum class ScaledFloatSetting(
     override val key: String,
     override val section: String,
     override val defaultValue: Float,
-    val scale: Int
-) : AbstractFloatSetting {
+    override val scale: Int
+) : ScaledFloatValueSetting {
     AUDIO_VOLUME(SettingKeys.volume(), Settings.SECTION_AUDIO, 1.0f, 100);
 
     val descriptor = SettingDescriptor(

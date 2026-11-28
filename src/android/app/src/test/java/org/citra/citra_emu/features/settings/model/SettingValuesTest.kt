@@ -79,4 +79,22 @@ class SettingValuesTest {
         check(active.get(list) == listOf(1, 2))
         check(copy.get(list) == listOf(4))
     }
+    @Test
+    fun editorWritesOnlyChangedKeysFromDetachedDiskBaseline() {
+        val volume = SettingDescriptor("volume", "Audio", 1f, SettingValueParser::float)
+        val other = SettingDescriptor("other", "Core", 200, SettingValueParser::integer)
+        val active = SettingValues()
+        val disk = SettingValues()
+        disk.setGlobal(volume, 0.5f)
+        val session = GlobalSettingsEditSession(active, disk)
+        check(session.pendingWrites().isEmpty())
+        check(active.get(volume) == 1f)
+        session.values.setGlobal(volume, 0.75f)
+        active.setGlobal(other, 300)
+        check(session.pendingWrites() == listOf(SettingWrite("Audio", "volume", "0.75")))
+        check(active.get(volume) == 1f)
+        session.commit()
+        check(active.get(volume) == 0.75f)
+        check(active.get(other) == 300)
+    }
 }

@@ -46,3 +46,20 @@ The next stage must migrate UI callers and save/reload together.
 
 Validation: added model tests for isolation, global-only settings, list ownership
 and changed-only commit. Android/JNI build and runtime tests are pending.
+
+## Stage 3 — global settings UI editing session
+
+The normal settings Activity now loads a detached global editor from config.ini.
+The ViewModel retains it across configuration changes. All six INI enum families
+are bound explicitly to that editor in SettingsFragmentPresenter, including
+region and RGB adapters; slider/list widgets accept the new adapter interfaces.
+Save only changed keys into the latest config file, then publish to active
+values and perform the existing native reload. On a reported write failure,
+do not publish or reload. SAF provider writes are not guaranteed atomic and
+process-death recovery is not implemented. SystemSaveGame, controller
+preferences, theme and other non-INI setters retain existing immediate behavior.
+
+Per-game launch is rejected rather than silently writing to global settings.
+Native game-specific settings and persistence remain unimplemented. Duplicate
+legacy key resolution is deferred. Add model regression coverage; Android
+compilation and device testing remain required.

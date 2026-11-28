@@ -23,6 +23,7 @@ import org.citra.citra_emu.features.settings.model.SettingDescriptor
 import org.citra.citra_emu.features.settings.model.SettingSection
 import org.citra.citra_emu.features.settings.model.SettingValueParser
 import org.citra.citra_emu.features.settings.model.SettingValues
+import org.citra.citra_emu.features.settings.model.SettingWrite
 import org.citra.citra_emu.features.settings.model.Settings.SettingsSectionMap
 import org.citra.citra_emu.features.settings.model.StringSetting
 import org.citra.citra_emu.features.settings.ui.SettingsActivityView
@@ -68,6 +69,43 @@ object SettingsFile {
         val values: SettingValues,
         val pending: List<Pair<SettingSection, LegacyBinding<*>>>
     )
+
+    fun readGlobalValues(view: SettingsActivityView): SettingValues? =
+        try {
+            readValues(getSettingsFile(FILE_NAME_CONFIG), view)
+        } catch (e: Exception) {
+            Log.error("[SettingsFile] Unable to open global config: ${e.message}")
+            view.onSettingsFileNotFound()
+            null
+        }
+
+    /** Merge changed keys into the current file; preserve unknown and unrelated keys. */
+    fun saveGlobalEdits(changes: List<SettingWrite>, view: SettingsActivityView): Boolean {
+        if (changes.isEmpty()) return true
+        return try {
+            val ini = getSettingsFile(FILE_NAME_CONFIG)
+            val resolver = CitraApplication.appContext.contentResolver
+            val writer = resolver.openInputStream(ini.uri)?.use { Wini(it) }
+                ?: throw FileNotFoundException("No input stream for settings")
+            for (change in changes) {
+                writer.put(change.section, change.key, change.value)
+            }
+            val output = resolver.openOutputStream(ini.uri, "wt")
+                ?: throw IOException("No output stream for settings")
+            output.use {
+                writer.store(it)
+                it.flush()
+            }
+            true
+        } catch (e: Exception) {
+            Log.error("[SettingsFile] Unable to save global edits: ${e.message}")
+            view.showToastMessage(
+                CitraApplication.appContext.getString(R.string.error_saving, FILE_NAME_CONFIG, e.message),
+                false
+            )
+            false
+        }
+    }
 
     /** Parse without changing the active settings or legacy enum accessors. */
     fun readValues(ini: DocumentFile, view: SettingsActivityView? = null): SettingValues? =

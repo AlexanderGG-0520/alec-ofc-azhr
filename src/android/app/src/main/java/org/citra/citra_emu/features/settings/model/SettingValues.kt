@@ -72,6 +72,16 @@ class SettingValues(val gameId: String? = null) {
     }
 
     @Synchronized
+    internal fun changedGlobals(baseline: SettingValues): List<SettingWrite> {
+        require(gameId == null && baseline.gameId == null)
+        val before = baseline.snapshotGlobals()
+        return globalValues.mapNotNull { (setting, value) ->
+            if (value == (before[setting] ?: setting.defaultValue)) null
+            else setting.toWrite(value)
+        }
+    }
+
+    @Synchronized
     private fun snapshotGlobals(): Map<SettingDescriptor<*>, Any> = globalValues.toMap()
 
     /** Apply only global values changed by the editor, leaving unrelated live edits alone. */
@@ -89,20 +99,31 @@ class SettingValues(val gameId: String? = null) {
     }
 }
 
+data class SettingWrite(val section: String, val key: String, val value: String)
+
+@Suppress("UNCHECKED_CAST")
+private fun <T : Any> SettingDescriptor<T>.toWrite(value: Any): SettingWrite =
+    SettingWrite(section, key, valueToString(value as T))
+
 /** Legacy accessors use this store until their callers take an explicit context. */
 object ActiveSettingValues {
     val values = SettingValues()
 }
 
 /** A detached global editor; publish explicitly and only once. */
-class GlobalSettingsEditSession(private val active: SettingValues = ActiveSettingValues.values) {
-    private val baseline = active.copyForEditing()
+class GlobalSettingsEditSession(
+    private val active: SettingValues = ActiveSettingValues.values,
+    initial: SettingValues = active
+) {
+    private val baseline = initial.copyForEditing()
     val values = baseline.copyForEditing()
     private var committed = false
 
     init {
-        require(active.gameId == null)
+        require(active.gameId == null && initial.gameId == null)
     }
+
+    fun pendingWrites(): List<SettingWrite> = values.changedGlobals(baseline)
 
     @Synchronized
     fun commit() {
