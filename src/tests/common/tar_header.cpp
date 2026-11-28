@@ -2,10 +2,15 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE file included.
 
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <cstring>
 #include <catch2/catch_test_macros.hpp>
 #include "common/tar_header.h"
+#include "common/tar_file.h"
 
 using namespace FileUtil::TarDetail;
 
@@ -166,4 +171,76 @@ TEST_CASE("Portable TAR output rejects aliases and unsafe names", "[common][tar]
                                                              {"GAME.CCI", 0, 1}}));
     REQUIRE(ValidatePortableNames(std::vector<Member>{{"game.cci", 0, 1},
                                                        {"update.cia", 0, 1}}));
+}
+
+
+namespace {
+namespace fs = std::filesystem;
+
+std::string HostPath(const fs::path& path) {
+    const auto utf8 = path.u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
+struct TempTarDirectory {
+    fs::path path;
+    TempTarDirectory() {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+        for (unsigned attempt = 0; attempt < 32; ++attempt) {
+            auto candidate = fs::temp_directory_path() /
+                             ("azahar-tar-" + std::to_string(now) + "-" +
+                              std::to_string(attempt));
+            std::error_code ec;
+            if (fs::create_directory(candidate, ec)) {
+                path = std::move(candidate);
+                return;
+            }
+        }
+    }
+    ~TempTarDirectory() {
+        if (!path.empty()) {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    }
+};
+
+std::string ReadHostFile(const fs::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>{file}, {});
+}
+} // namespace
+
+TEST_CASE("TAR creation and extraction preserve bytes and refuse overwrite", "[common][tar]") {
+    TempTarDirectory temp;
+    REQUIRE_FALSE(temp.path.empty());
+    const auto source = temp.path / "source.bin";
+    const std::string payload(513, 'x');
+    {
+        std::ofstream file(source, std::ios::binary);
+        file.write(payload.data(), payload.size());
+        REQUIRE(file.good());
+    }
+    const std::vector<FileUtil::TarSource> files{{"game.cci", HostPath(source)},
+                                                {"update.cia", HostPath(source)}};
+    const auto archive = temp.path / "game.bcci";
+    const auto extracted = temp.path / "extracted";
+    REQUIRE(FileUtil::CreateTarArchive(HostPath(archive), files));
+    const auto before = ReadHostFile(archive);
+    REQUIRE_FALSE(before.empty());
+    REQUIRE_FALSE(FileUtil::CreateTarArchive(HostPath(archive), files));
+    REQUIRE(ReadHostFile(archive) == before);
+    REQUIRE(FileUtil::ExtractTarArchive(HostPath(archive), HostPath(extracted)));
+    REQUIRE(ReadHostFile(extracted / "game.cci") == payload);
+    REQUIRE(ReadHostFile(extracted / "update.cia") == payload);
+    REQUIRE_FALSE(FileUtil::ExtractTarArchive(HostPath(archive), HostPath(extracted)));
+    REQUIRE(ReadHostFile(extracted / "game.cci") == payload);
+
+    const auto cancel = [](u64 copied, u64) { return copied == 0; };
+    const auto cancelled = temp.path / "cancelled.tar";
+    REQUIRE_FALSE(FileUtil::CreateTarArchive(HostPath(cancelled), files, cancel));
+    REQUIRE_FALSE(fs::exists(cancelled));
+    const auto cancelled_dir = temp.path / "cancelled";
+    REQUIRE_FALSE(FileUtil::ExtractTarArchive(HostPath(archive), HostPath(cancelled_dir), cancel));
+    REQUIRE_FALSE(fs::exists(cancelled_dir));
 }
