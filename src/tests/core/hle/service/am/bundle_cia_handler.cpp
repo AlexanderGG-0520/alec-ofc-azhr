@@ -1,0 +1,46 @@
+// Copyright 2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
+
+#include <limits>
+#include <catch2/catch_test_macros.hpp>
+#include "core/hle/service/am/bundle_cia_handler.h"
+#include "core/hle/service/fs/archive.h"
+
+using namespace Service::AM;
+using Service::FS::MediaType;
+
+TEST_CASE("Bundle dependencies are restricted to the base application", "[core][am][tar]") {
+    constexpr u64 base = 0x0004000000123400;
+    REQUIRE(IsBundleDependency(base, 0x0004000E00123400));
+    REQUIRE(IsBundleDependency(base, 0x0004008C00123400));
+    REQUIRE_FALSE(IsBundleDependency(base, 0x0004000E00123500));
+    REQUIRE_FALSE(IsBundleDependency(base, 0x0004008C00123500));
+    REQUIRE_FALSE(IsBundleDependency(base, base));
+    REQUIRE_FALSE(IsBundleDependency(base, 0x0004001000123400));
+    REQUIRE_FALSE(IsBundleDependency(0x0004001000123400, 0x0004000E00123400));
+}
+
+TEST_CASE("Empty bundle catalog has no titles or readable content", "[core][am][tar]") {
+    BundleCIAHandler handler;
+    constexpr u64 title = 0x0004000E00123400;
+    REQUIRE(handler.List().empty());
+    REQUIRE_FALSE(handler.HasTitle(title, MediaType::SDMC));
+    REQUIRE_FALSE(handler.HasTitle(title, MediaType::NAND));
+    REQUIRE_FALSE(handler.HasContent(title, MediaType::SDMC, 0));
+    REQUIRE_FALSE(handler.HasContent(title, MediaType::SDMC, 0x10000));
+    REQUIRE_FALSE(handler.HasContent(title, MediaType::SDMC, std::numeric_limits<u64>::max()));
+    REQUIRE(handler.GetTitleMetadata(title, MediaType::SDMC) == nullptr);
+    const auto missing = handler.OpenContentFile(title, MediaType::SDMC, 0);
+    REQUIRE(missing);
+    REQUIRE_FALSE(missing->IsOpen());
+    REQUIRE_FALSE(handler.RegisterBundle("", 0));
+    handler.Clear();
+    REQUIRE(handler.List().empty());
+}
+
+TEST_CASE("Unloaded CIA has no bundle content", "[core][am][tar]") {
+    FileSys::CIAContainer container;
+    REQUIRE_FALSE(container.HasBundleContent(0));
+    REQUIRE_FALSE(container.HasBundleContent(0xFFFF));
+}
