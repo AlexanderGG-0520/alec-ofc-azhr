@@ -239,6 +239,20 @@ struct Z3DSFileHeader {
 };
 static_assert(sizeof(Z3DSFileHeader) == 0x20, "Invalid Z3DSFileHeader size");
 
+// Check bounds before allocating metadata or entering the seekable decoder.
+inline bool ValidateZ3DSLayout(const Z3DSFileHeader& header, u64 size) {
+    constexpr u64 max_metadata = 1024 * 1024;
+    constexpr u64 max_offset = 0x7FFFFFFFFFFFFFFFULL;
+    return header.magic == Z3DSFileHeader::EXPECTED_MAGIC &&
+           header.version == Z3DSFileHeader::EXPECTED_VERSION &&
+           size <= max_offset && header.header_size >= sizeof(header) &&
+           header.header_size <= size && header.metadata_size <= max_metadata &&
+           header.metadata_size <= size - header.header_size &&
+           header.compressed_size != 0 &&
+           header.compressed_size == size - header.header_size - header.metadata_size &&
+           header.uncompressed_size != 0 && header.uncompressed_size <= max_offset;
+}
+
 class Z3DSMetadata {
 public:
     static constexpr u8 METADATA_VERSION = 1;
