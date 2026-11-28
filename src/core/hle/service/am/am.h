@@ -271,6 +271,11 @@ public:
 
     void AuthorizeDecryptionFromHLE();
 
+    // Host bundle installs require verification but never authorize decryption.
+    void RequireSignatureChecks() {
+        do_signature_checks = true;
+    }
+
     bool SignatureChecksEnabed() const {
         return do_signature_checks;
     }
@@ -443,6 +448,7 @@ private:
  * @param update_callback callback function called during filesystem write
  * @returns bool whether the install was successful
  */
+bool IsCIAInstallBundlePath(const std::string& path);
 InstallStatus InstallCIA(const std::string& path,
                          std::function<ProgressCallback>&& update_callback = nullptr);
 

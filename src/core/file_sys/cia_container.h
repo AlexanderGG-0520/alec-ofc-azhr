@@ -84,6 +84,8 @@ public:
     // Uses the actual TMD content index, not its position in the chunk table.
     bool HasBundleContent(u16 index) const;
     std::unique_ptr<FileUtil::IOFileBase> OpenBundleContent(u16 index) const;
+    // Complete uncompressed CIA stream, still bounded by the parsed member.
+    std::unique_ptr<FileUtil::IOFileBase> OpenBundleCIA() const;
 
     // Load parts of CIAs (for CIAs streamed in)
     Loader::ResultStatus LoadHeader(std::span<const u8> header_data, std::size_t offset = 0);

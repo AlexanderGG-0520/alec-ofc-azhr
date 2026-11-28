@@ -244,3 +244,18 @@ TEST_CASE("TAR creation and extraction preserve bytes and refuse overwrite", "[c
     REQUIRE_FALSE(FileUtil::ExtractTarArchive(HostPath(archive), HostPath(cancelled_dir), cancel));
     REQUIRE_FALSE(fs::exists(cancelled_dir));
 }
+
+
+TEST_CASE("CIA installation bundle shape accepts only nonempty CIA members",
+          "[common][tar]") {
+    REQUIRE(IsCIAInstallBundle(std::vector<Member>{{"base.cia", 512, 1},
+                                                   {"update.ZCIA", 1536, 1},
+                                                   {"dlc.cia", 2560, 1},
+                                                   {"metadata", 3584, 0}}));
+    REQUIRE(IsCIAInstallBundle(std::vector<Member>{{"update.cia", 512, 1}}));
+    REQUIRE_FALSE(IsCIAInstallBundle(std::vector<Member>{{"metadata", 512, 1}}));
+    REQUIRE_FALSE(IsCIAInstallBundle(std::vector<Member>{{"base.cia", 512, 0}}));
+    REQUIRE_FALSE(IsCIAInstallBundle(std::vector<Member>{{"game.cci", 512, 1},
+                                                         {"update.cia", 1536, 1}}));
+    REQUIRE_FALSE(IsCIAInstallBundle(std::vector<Member>{{"nested.bcia", 512, 1}}));
+}

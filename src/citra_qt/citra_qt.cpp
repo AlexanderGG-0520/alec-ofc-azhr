@@ -1387,7 +1387,7 @@ bool GMainWindow::LoadROM(const QString& filename) {
             tr("The application file format not supported.<br>Please make sure you are using one "
                "of the compatible file formats:<ul><li>Cartridge images: "
                "<b>.cci/.zcci/.bcci/.3ds</b></li><li>Installable archives: "
-               "<b>.cia/.zcia</b></li><li>Homebrew titles: <b>.3dsx/.z3dsx</b></li><li>NCCH "
+               "<b>.cia/.zcia/.bcia</b></li><li>Homebrew titles: <b>.3dsx/.z3dsx</b></li><li>NCCH "
                "containers: <b>.cxi/.zcxi/.bcxi/.app</b></li><li>ELF files: <b>.elf/.axf</b></li></ul>");
 
         switch (result) {
@@ -1480,7 +1480,10 @@ void GMainWindow::BootGame(const QString& filename) {
                           filename.startsWith(QString::fromStdString("articinio:/")) ||
                           filename.startsWith(QString::fromStdString("articinin:/"));
 
-    if (!is_artic && filename.endsWith(QStringLiteral(".cia"))) {
+    if (!is_artic &&
+        (filename.endsWith(QStringLiteral(".cia"), Qt::CaseInsensitive) ||
+         filename.endsWith(QStringLiteral(".zcia"), Qt::CaseInsensitive) ||
+         filename.endsWith(QStringLiteral(".bcia"), Qt::CaseInsensitive))) {
         const auto answer = QMessageBox::question(
             this, tr("CIA must be installed before usage"),
             tr("Before using this CIA, you must install it. Do you want to install it now?"),
@@ -2418,7 +2421,7 @@ void GMainWindow::OnMenuSetUpSystemFiles() {
 void GMainWindow::OnMenuInstallCIA() {
     QStringList filepaths = QFileDialog::getOpenFileNames(
         this, tr("Load Files"), UISettings::values.roms_path,
-        tr("3DS Installation File") + QStringLiteral(" (*.cia *.zcia);;") + tr("All Files") +
+        tr("3DS Installation File") + QStringLiteral(" (*.cia *.zcia *.bcia);;") + tr("All Files") +
             QStringLiteral(" (*.*)"));
 
     if (filepaths.isEmpty()) {
@@ -4019,7 +4022,10 @@ static bool IsCorrectFileExtension(const QMimeData* mime) {
     const QString suffix = QFileInfo(filename).suffix();
     // Share the game-list/open-dialog extension policy, preserving legacy .bin drops.
     return GameList::supported_file_extensions.contains(suffix, Qt::CaseInsensitive) ||
-           suffix.compare(QStringLiteral("bin"), Qt::CaseInsensitive) == 0;
+           suffix.compare(QStringLiteral("bin"), Qt::CaseInsensitive) == 0 ||
+           suffix.compare(QStringLiteral("cia"), Qt::CaseInsensitive) == 0 ||
+           suffix.compare(QStringLiteral("zcia"), Qt::CaseInsensitive) == 0 ||
+           suffix.compare(QStringLiteral("bcia"), Qt::CaseInsensitive) == 0;
 }
 
 static bool IsAcceptableDropEvent(QDropEvent* event) {

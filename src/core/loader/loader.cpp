@@ -60,7 +60,7 @@ FileType GuessFromExtension(const std::string& extension_) {
     if (extension == ".3dsx" || extension == ".z3dsx")
         return FileType::THREEDSX;
 
-    if (extension == ".cia" || extension == ".zcia")
+    if (extension == ".cia" || extension == ".zcia" || extension == ".bcia")
         return FileType::CIA;
 
     return FileType::Unknown;
@@ -166,6 +166,10 @@ std::unique_ptr<AppLoader> GetLoader(const std::string& filename) {
     FileType type = IdentifyFile(file);
     FileType filename_type = GuessFromExtension(filename_extension);
     const auto extension = Common::ToLower(filename_extension);
+    if (extension == ".bcia") {
+        // Installation bundles cannot be booted as executable ROMs.
+        return nullptr;
+    }
     if ((extension == ".bcci" || extension == ".bcxi") && type != filename_type) {
         // Bundle contents must identify successfully; do not fall back to the extension.
         LOG_ERROR(Loader, "Invalid or unsupported ROM bundle {}", filename);
@@ -196,6 +200,9 @@ std::unique_ptr<AppLoader> GetLoader(const std::string& filename) {
 
 std::optional<std::pair<Loader::AppLoader::CompressFileInfo, size_t>> GetCompressFileInfo(
     const std::string& filepath, bool compress) {
+    if (Service::AM::IsCIAInstallBundlePath(filepath)) {
+        return std::nullopt;
+    }
     Loader::AppLoader::CompressFileInfo compress_info{};
     compress_info.is_supported = false;
     size_t frame_size{};
