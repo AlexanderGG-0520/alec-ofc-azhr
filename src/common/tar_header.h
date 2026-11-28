@@ -208,7 +208,7 @@ inline bool WriteOctal(std::span<std::uint8_t> field, std::uint64_t value) {
     if (field.size() < 2) {
         return false;
     }
-    std::fill(field.begin(), field.end(), '0');
+    std::fill(field.begin(), field.end(), std::uint8_t{'0'});
     field.back() = 0;
     for (std::size_t i = field.size() - 1; i > 0; --i) {
         field[i - 1] = static_cast<std::uint8_t>('0' + value % 8);
@@ -228,7 +228,7 @@ inline std::optional<Block> MakeRegularHeader(std::string_view name, std::uint64
     WriteOctal(std::span{block}.subspan(116, 8), 0);
     auto size_field = std::span{block}.subspan(124, 12);
     if (!WriteOctal(size_field, size)) {
-        std::fill(size_field.begin(), size_field.end(), 0);
+        std::fill(size_field.begin(), size_field.end(), std::uint8_t{0});
         for (std::size_t i = size_field.size(); i > 1; --i) {
             size_field[i - 1] = static_cast<std::uint8_t>(size & 0xFF);
             size >>= 8;
@@ -236,7 +236,7 @@ inline std::optional<Block> MakeRegularHeader(std::string_view name, std::uint64
         size_field.front() = 0x80;
     }
     WriteOctal(std::span{block}.subspan(136, 12), 0);
-    std::fill_n(block.begin() + 148, 8, ' ');
+    std::fill_n(block.begin() + 148, 8, std::uint8_t{' '});
     block[156] = '0';
     constexpr std::array<std::uint8_t, 8> magic{'u', 's', 't', 'a', 'r', 0, '0', '0'};
     std::copy(magic.begin(), magic.end(), block.begin() + 257);
