@@ -28,6 +28,7 @@
 #include "core/hle/kernel/mutex.h"
 #include "core/hle/result.h"
 #include "core/hle/service/service.h"
+#include "core/hle/service/am/bundle_cia_handler.h"
 #include "network/artic_base/artic_base_client.h"
 
 namespace Core {
@@ -1186,7 +1187,14 @@ public:
 
     // Host-loader-only publication of the selected verified boot update.
     // This is separate from persistent title/ticket lists and install/delete paths.
-    void SetBootBundleUpdate(std::shared_ptr<BundleCIAHandler> catalog, u64 title_id);
+    void SetBootBundleUpdate(std::shared_ptr<BundleCIAHandler> catalog, u64 title_id,
+                             u64 dlc_title_id = 0);
+    std::optional<std::vector<BundleDLCContentInfo>> GetBootBundleDLCContents(
+        FS::MediaType media_type, u64 title_id);
+    std::optional<FileSys::TitleMetadata> GetBootBundleDLCMetadata(
+        FS::MediaType media_type, u64 title_id);
+    std::unique_ptr<FileUtil::IOFileBase> OpenBootBundleDLC(
+        FS::MediaType media_type, u64 title_id, u32 content_index);
     std::optional<FileSys::TitleMetadata> GetBootBundleUpdateMetadata(
         FS::MediaType media_type, u64 title_id);
     std::unique_ptr<FileUtil::IOFileBase> OpenBootBundleUpdate(
@@ -1221,6 +1229,8 @@ private:
     std::mutex boot_bundle_mutex;
     std::shared_ptr<BundleCIAHandler> boot_bundle_catalog;
     u64 boot_bundle_title_id = 0;
+    u64 boot_bundle_dlc_id = 0;
+    bool UsesBootBundleDLCLocked(FS::MediaType media_type, u64 title_id) const;
     std::array<std::vector<u64_le>, 3> am_title_list;
     std::multimap<u64, u64> am_ticket_list;
 
