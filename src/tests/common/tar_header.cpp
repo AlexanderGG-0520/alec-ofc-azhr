@@ -149,7 +149,7 @@ TEST_CASE("Generated TAR headers round trip through strict reader", "[common][ta
     const auto header = MakeRegularHeader("game.cci", 513);
     REQUIRE(header);
     REQUIRE(ChecksumValid(*header));
-    REQUIRE(Number(std::span{*header}.subspan(124, 12), true) == 513);
+    REQUIRE(Number(std::span{*header}.subspan(124, 12), true) == std::uint64_t{513});
     const auto members = Read({*header, {}, {}, {}, {}});
     REQUIRE(members);
     REQUIRE(members->size() == 1);
