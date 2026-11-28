@@ -214,6 +214,7 @@ void Config::ReadValues() {
 
     // Core
     ReadSetting("Core", Settings::values.use_cpu_jit);
+    ReadSetting("Core", Settings::values.use_fastinterp);
     ReadGameSetting("Core", Settings::values.cpu_clock_percentage, s32{5}, s32{400});
 
     // Renderer
