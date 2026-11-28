@@ -117,3 +117,27 @@ bundled tickets are added to the installed ticket database. Direct query
 fallback after savestate restore and repeated hashing performance need
 testing; full build, real archive and service integration are unverified.
 AI-assisted implementation.
+
+
+## Stage 3c-2b — verified DLC read services
+
+Permit the matching DLC alongside an optional update. Validate common ticket
+and TMD signatures and record hashes before publication. AM direct DLC title
+info, Find/ListDLCContentInfos, GetDLCContentInfoCount and both CheckContentRights
+commands use the same per-title catalog, preserving real TMD indices. List
+pagination uses the requested starting content index and maximum record count.
+OWNED comes from the verified ticket; DOWNLOADED means present in the bundle
+and not pending, not that its data hash has already been checked. The legacy
+missing-ticket fallback is not used for selected bundled DLC. FS restricts
+bundle DLC access to SDMC RomFS with matching NCCH program ID and data-only
+content, and checks ticket rights and the full content SHA-256 before reading.
+No fallback to installed content on a failed selected bundle read.
+
+Existing installed title directories take precedence as a whole (including
+the New3DS variant when enabled), even when incomplete. No persistent title,
+ticket or install/delete APIs are changed; general title/ticket enumeration
+and save-state catalog reconstruction are not implemented. Personalized
+tickets, repacked CIAs that invalidate signatures/hashes and nonmatching
+title variants remain unsupported. Host file mutation, repeated hash costs,
+actual signed DLC fixtures, sparse list behavior on hardware and full
+compile/service testing remain pending. AI-assisted implementation.
