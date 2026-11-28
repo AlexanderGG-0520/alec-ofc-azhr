@@ -305,7 +305,12 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
 
     const bool is_dlp_child = (ncch_program_id & 0xFFFFFFFF00000000) == DLP_CHILD_TID_HIGH;
     const u64 update_tid = (ncch_program_id & 0xFFFFFFFFULL) | UPDATE_TID_HIGH;
-    Service::AM::BundleCIAHandler bundle_dependencies;
+    auto bundle_dependencies = std::make_shared<Service::AM::BundleCIAHandler>();
+    auto am = Service::AM::GetModule(system);
+    if (am) {
+        am->SetBootBundleUpdate(nullptr, 0);
+    }
+    bool using_bundled_update = false;
     bool has_bundled_update = false;
 
     if (base_ncch.IsFileBundle()) {
@@ -316,12 +321,12 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
         if (!FileUtil::TarDetail::SelectStandaloneRom(archive->GetFileList())) {
             // A dependency bundle must not silently boot its base ROM. Until AM/FS
             // rights and listing are integrated, only one matching update is accepted.
-            if (is_dlp_child || !bundle_dependencies.RegisterBundle(filepath, ncch_program_id)) {
+            if (is_dlp_child || !bundle_dependencies->RegisterBundle(filepath, ncch_program_id)) {
                 return ResultStatus::ErrorInvalidFormat;
             }
-            const auto titles = bundle_dependencies.List();
+            const auto titles = bundle_dependencies->List();
             if (titles.size() != 1 || titles.front() != update_tid ||
-                !bundle_dependencies.HasContent(update_tid, Service::FS::MediaType::SDMC, 0)) {
+                !bundle_dependencies->HasContent(update_tid, Service::FS::MediaType::SDMC, 0)) {
                 LOG_ERROR(Loader, "Bundle contains unsupported or missing dependencies");
                 return ResultStatus::ErrorInvalidFormat;
             }
@@ -337,7 +342,7 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
         if (result == ResultStatus::Success) {
             overlay_ncch = &update_ncch;
         } else if (has_bundled_update) {
-            auto content = bundle_dependencies.OpenVerifiedUpdate(update_tid);
+            auto content = bundle_dependencies->OpenVerifiedUpdate(update_tid);
             u32_le magic{};
             if (!content->IsOpen() || !content->IsGood() ||
                 content->ReadAtBytes(&magic, sizeof(magic), 0x100) != sizeof(magic) ||
@@ -369,6 +374,7 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
                 return ResultStatus::ErrorInvalidFormat;
             }
             overlay_ncch = &update_ncch;
+            using_bundled_update = true;
             LOG_INFO(Loader, "Using verified bundled update {:016X}", update_tid);
         }
     }
@@ -386,6 +392,9 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
     if (ResultStatus::Success != result)
         return result;
 
+    if (am && using_bundled_update) {
+        am->SetBootBundleUpdate(std::move(bundle_dependencies), update_tid);
+    }
     system.ArchiveManager().RegisterSelfNCCH(*this);
 
     ParseRegionLockoutInfo(ncch_program_id);
