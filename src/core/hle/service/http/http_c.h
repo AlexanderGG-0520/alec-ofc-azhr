@@ -1,18 +1,21 @@
 // Copyright 2014-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #pragma once
 
 #include <future>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
 #include <boost/optional.hpp>
 #include <boost/regex.hpp>
 #include <boost/serialization/optional.hpp>
+#include <boost/serialization/set.hpp>
+#include <boost/serialization/version.hpp>
 #include <boost/serialization/shared_ptr.hpp>
 #include <boost/serialization/string.hpp>
 #include <boost/serialization/unordered_map.hpp>
@@ -896,6 +899,8 @@ private:
     [[nodiscard]] bool PerformStateChecks(Kernel::HLERequestContext& ctx, IPC::RequestParser rp,
                                           Context::Handle context_handle);
 
+    [[nodiscard]] bool EnsureContextExists(IPC::RequestParser rp, Context::Handle context_handle);
+
     void DecryptClCertA();
 
     std::shared_ptr<Kernel::SharedMemory> shared_memory = nullptr;
@@ -911,6 +916,10 @@ private:
 
     /// Global list of HTTP contexts currently opened.
     std::unordered_map<Context::Handle, Context> contexts;
+
+    // Host requests cannot survive loading a state, but their guest handles must
+    // still be closable so the session can release its slots.
+    std::set<Context::Handle> lost_contexts;
 
     // Get context from its handle
     inline Context& GetContext(const Context::Handle& handle) {
@@ -928,7 +937,7 @@ private:
 
 private:
     template <class Archive>
-    void serialize(Archive& ar, const unsigned int) {
+    void serialize(Archive& ar, const unsigned int version) {
         // NOTE: Serialization of the HTTP service is on a 'best effort' basis.
         // There is a very good chance that saving/loading during a network connection will break,
         // regardless!
@@ -942,6 +951,20 @@ private:
         ar & client_certs;
         // NOTE: `contexts` is not serialized because it contains non-serializable data. (i.e.
         // handles to ongoing HTTP requests.) Serializing across HTTP contexts will break.
+        if (version >= 1) {
+            std::set<Context::Handle> open_contexts = lost_contexts;
+            if (Archive::is_saving::value) {
+                for (const auto& entry : contexts) {
+                    open_contexts.insert(entry.first);
+                }
+            }
+            ar & open_contexts;
+            if (Archive::is_loading::value) {
+                lost_contexts = std::move(open_contexts);
+            }
+        } else if (Archive::is_loading::value) {
+            lost_contexts.clear();
+        }
     }
     friend class boost::serialization::access;
 };
@@ -952,5 +975,6 @@ void InstallInterfaces(Core::System& system);
 
 } // namespace Service::HTTP
 
+BOOST_CLASS_VERSION(Service::HTTP::HTTP_C, 1)
 BOOST_CLASS_EXPORT_KEY(Service::HTTP::HTTP_C)
 BOOST_CLASS_EXPORT_KEY(Service::HTTP::SessionData)

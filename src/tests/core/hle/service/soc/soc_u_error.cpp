@@ -1,7 +1,10 @@
 // Copyright 2026 Azahar Emulator Project
-// Licensed under GPLv2 or any later version
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #include <cerrno>
+#include <sstream>
+#include "common/archives.h"
 #include <catch2/catch_test_macros.hpp>
 #include "core/hle/service/soc/soc_u.h"
 
@@ -60,3 +63,28 @@ TEST_CASE("SOC POSIX EINPROGRESS keeps its existing guest result") {
 }
 
 } // namespace
+
+TEST_CASE("SOC savestate never restores a live host socket descriptor", "[core][service][soc]") {
+    Service::SOC::SocketHolder before{};
+    before.socket_fd = 42;
+    before.blocking = false;
+    before.isGlobal = true;
+    before.ownerProcess = 17;
+
+    std::stringstream stream;
+    {
+        oarchive archive(stream);
+        archive << before;
+    }
+    REQUIRE_FALSE(before.IsLost());
+
+    Service::SOC::SocketHolder after{};
+    {
+        iarchive archive(stream);
+        archive >> after;
+    }
+    REQUIRE(after.IsLost());
+    REQUIRE_FALSE(after.blocking);
+    REQUIRE(after.isGlobal);
+    REQUIRE(after.ownerProcess == 17);
+}

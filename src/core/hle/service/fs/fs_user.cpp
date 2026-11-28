@@ -1,7 +1,9 @@
 // Copyright 2014-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
+#include <boost/serialization/string.hpp>
+#include <boost/serialization/unordered_map.hpp>
 #include <cryptopp/aes.h>
 #include <cryptopp/cmac.h>
 #include <cryptopp/modes.h>
@@ -2255,7 +2257,7 @@ FS_USER::FS_USER(Core::System& system, ArchiveManager& archives)
     secure_value_backend = std::make_shared<FileSys::DefaultSecureValueBackend>();
 }
 template <class Archive>
-void Service::FS::FS_USER::serialize(Archive& ar, const unsigned int) {
+void Service::FS::FS_USER::serialize(Archive& ar, const unsigned int version) {
     DEBUG_SERIALIZATION_POINT;
     if (!Archive::is_loading::value) {
         fs_async_worker.WaitForRequests();
@@ -2263,6 +2265,15 @@ void Service::FS::FS_USER::serialize(Archive& ar, const unsigned int) {
     ar& boost::serialization::base_object<Kernel::SessionRequestHandler>(*this);
     ar & priority;
     ar & secure_value_backend;
+    if (version >= 1) {
+        ar & program_info_map;
+        ar& FileUtil::Path::make(current_gamecard_path);
+        ar & product_info_map;
+    } else if (Archive::is_loading::value) {
+        program_info_map.clear();
+        current_gamecard_path.clear();
+        product_info_map.clear();
+    }
 }
 
 void InstallInterfaces(Core::System& system) {

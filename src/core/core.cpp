@@ -1,6 +1,6 @@
 // Copyright 2014-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #include <stdexcept>
 #include <utility>
@@ -35,6 +35,7 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/process.h"
 #include "core/hle/kernel/thread.h"
+#include "core/hle/service/am/am.h"
 #include "core/hle/service/apt/applet_manager.h"
 #include "core/hle/service/apt/apt.h"
 #include "core/hle/service/cam/cam.h"
@@ -970,6 +971,11 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
 
         if (Settings::values.custom_textures) {
             custom_tex_manager->FindCustomTextures();
+        }
+
+        // AM lists are derived from host storage, not serialized with the service.
+        if (auto am = Service::AM::GetModule(*this)) {
+            am->ScanForAllTitles();
         }
 
         // Re-register gpu callback, because gsp service changed after service_manager got

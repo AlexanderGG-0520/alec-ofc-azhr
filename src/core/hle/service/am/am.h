@@ -1,6 +1,6 @@
 // Copyright 2015-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #pragma once
 
@@ -1153,6 +1153,9 @@ public:
         force_new_device_id = true;
     }
 
+    /// Refresh title/ticket lists after restoring the service from a savestate.
+    void ScanForAllTitles();
+
 private:
     void ScanForTickets();
 
@@ -1165,11 +1168,6 @@ private:
     void ScanForTitles(Service::FS::MediaType media_type);
 
     void ScanForTitlesImpl(Service::FS::MediaType media_type);
-
-    /**
-     * Scans all storage mediums for titles for listing.
-     */
-    void ScanForAllTitles();
 
     Core::System& system;
     bool cia_installing = false;
