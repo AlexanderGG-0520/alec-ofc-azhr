@@ -13,6 +13,8 @@
 #include "common/tar_file.h"
 #include "common/file_derived.h"
 #include "core/savestate.h"
+#include "core/file_sys/ncch_container.h"
+#include "core/loader/loader.h"
 
 using namespace FileUtil::TarDetail;
 
@@ -306,4 +308,82 @@ TEST_CASE("CST bundle marker requires matching identity", "[core][savestate][tar
     REQUIRE_FALSE(Core::MatchesBundleState(reserved, true, std::nullopt));
     digest[0]++;
     REQUIRE_FALSE(Core::MatchesBundleState(reserved, true, digest));
+}
+
+
+TEST_CASE("Z3DS member roundtrip preserves bounds and survives explicit close", "[common][tar][z3ds]") {
+    TempTarDirectory temp;
+    REQUIRE_FALSE(temp.path.empty());
+    const auto compressed = temp.path / "game.zcxi";
+    const auto archive_path = temp.path / "game.bcxi";
+    std::vector<u8> original(128 * 1024);
+    for (std::size_t i = 0; i < original.size(); ++i) {
+        original[i] = static_cast<u8>(i % 251);
+    }
+    {
+        auto file = std::make_unique<FileUtil::IOFile>(HostPath(compressed), "wb");
+        REQUIRE(file->IsOpen());
+        FileUtil::Z3DSWriteIOFile writer(std::move(file), {'N', 'C', 'C', 'H'}, 64 * 1024);
+        REQUIRE(writer.WriteBytes(original.data(), original.size()) == original.size());
+        REQUIRE(writer.Close());
+        REQUIRE(writer.Close());
+    }
+    const std::vector<FileUtil::TarSource> sources{{"game.zcxi", HostPath(compressed)}};
+    REQUIRE(FileUtil::CreateTarArchive(HostPath(archive_path), sources));
+    auto archive = FileUtil::TarArchive::OpenTarArchive(HostPath(archive_path));
+    REQUIRE(archive);
+    auto member = archive->OpenSubFile("game.zcxi");
+    REQUIRE(member->IsOpen());
+    FileUtil::Z3DSReadIOFile reader(std::move(member));
+    REQUIRE(reader.IsGood());
+    REQUIRE(reader.GetSize() == original.size());
+    std::vector<u8> actual(original.size());
+    REQUIRE(reader.ReadAtBytes(actual.data(), actual.size(), 0) == actual.size());
+    REQUIRE(actual == original);
+    REQUIRE(reader.ReadAtBytes(actual.data(), 16, original.size() - 4) == 4);
+    REQUIRE(reader.ReadAtBytes(actual.data(), 16, original.size()) == 0);
+    auto copy = reader.OpenCopy();
+    REQUIRE(copy->IsGood());
+    REQUIRE(copy->ReadAtBytes(actual.data(), 16, 65530) == 16);
+    REQUIRE(std::equal(actual.begin(), actual.begin() + 16, original.begin() + 65530));
+}
+
+TEST_CASE("NCSD bundle partitions cannot wrap or escape the ROM member", "[core][tar]") {
+    TempTarDirectory temp;
+    REQUIRE_FALSE(temp.path.empty());
+    const auto rom = temp.path / "game.cci";
+    NCSD_Header header{};
+    header.magic = FileUtil::MakeMagic('N', 'C', 'S', 'D');
+    header.partitions[0].offset = 0x800000;
+    header.partitions[0].size = 1;
+    {
+        std::ofstream file(rom, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+        REQUIRE(file.good());
+    }
+    const auto path = temp.path / "game.bcci";
+    const std::vector<FileUtil::TarSource> files{{"game.cci", HostPath(rom)}};
+    REQUIRE(FileUtil::CreateTarArchive(HostPath(path), files));
+    FileSys::NCCHContainer container(HostPath(path));
+    REQUIRE(container.LoadHeader() != Loader::ResultStatus::Success);
+}
+
+TEST_CASE("Bounded TAR member rejects overflowing relative seeks", "[common][tar]") {
+    TempTarDirectory temp;
+    REQUIRE_FALSE(temp.path.empty());
+    const auto source = temp.path / "source.bin";
+    {
+        std::ofstream file(source, std::ios::binary);
+        file << "0123456789";
+    }
+    const auto path = temp.path / "test.tar";
+    const std::vector<FileUtil::TarSource> files{{"game.cci", HostPath(source)}};
+    REQUIRE(FileUtil::CreateTarArchive(HostPath(path), files));
+    auto archive = FileUtil::TarArchive::OpenTarArchive(HostPath(path));
+    REQUIRE(archive);
+    auto member = archive->OpenSubFile("game.cci");
+    REQUIRE(member->Seek(1, SEEK_SET));
+    REQUIRE_FALSE(member->Seek(std::numeric_limits<s64>::max(), SEEK_CUR));
+    auto second = archive->OpenSubFile("game.cci");
+    REQUIRE_FALSE(second->Seek(std::numeric_limits<s64>::min(), SEEK_END));
 }

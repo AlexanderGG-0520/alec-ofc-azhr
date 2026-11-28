@@ -18,4 +18,8 @@ strip -s bundle/*.exe
 
 ccache -s -v
 
+# Bundle regressions must fail the build even while unrelated legacy tests
+# retain their historical non-blocking Windows policy.
+ctest -VV -C Release --no-tests=error -R '^rom-bundle-regression
+
 ctest -VV -C Release || echo "::error ::Test error occurred on Windows build"

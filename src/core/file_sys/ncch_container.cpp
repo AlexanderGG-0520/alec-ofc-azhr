@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <limits>
+#include <iterator>
 #include <cstring>
 #include <memory>
 #include <span>
@@ -260,16 +262,30 @@ Loader::ResultStatus NCCHContainer::LoadHeader() {
         // This is a NCSD file, open subfile as NCCH
         if (FileUtil::MakeMagic('N', 'C', 'S', 'D') == ncch_header.magic) {
             is_ncsd = true;
-            NCSD_Header ncsd_header;
-            file->ReadAtBytes(&ncsd_header, sizeof(NCSD_Header), 0);
-            ASSERT(FileUtil::MakeMagic('N', 'C', 'S', 'D') == ncsd_header.magic);
-            ASSERT(partition < 8);
+            NCSD_Header ncsd_header{};
+            if (i != 0 || partition >= std::size(ncsd_header.partitions) ||
+                file->ReadAtBytes(&ncsd_header, sizeof(ncsd_header), 0) != sizeof(ncsd_header) ||
+                ncsd_header.magic != FileUtil::MakeMagic('N', 'C', 'S', 'D')) {
+                return Loader::ResultStatus::ErrorInvalidFormat;
+            }
 
-            size_t ncch_offset = ncsd_header.partitions[partition].offset * kBlockSize;
-            size_t ncch_size = ncsd_header.partitions[partition].size * kBlockSize;
-
-            file = std::make_unique<FileUtil::SubIOFile>(std::move(file), ncch_offset, ncch_size);
-
+            const u64 ncch_offset =
+                static_cast<u64>(ncsd_header.partitions[partition].offset) * kBlockSize;
+            const u64 ncch_size =
+                static_cast<u64>(ncsd_header.partitions[partition].size) * kBlockSize;
+            const u64 size = file->GetSize();
+            if (ncch_offset < sizeof(ncsd_header) || ncch_size < sizeof(NCCH_Header) ||
+                ncch_offset > size || ncch_size > size - ncch_offset ||
+                ncch_offset > std::numeric_limits<std::size_t>::max() ||
+                ncch_size > std::numeric_limits<std::size_t>::max()) {
+                return Loader::ResultStatus::ErrorInvalidFormat;
+            }
+            file = std::make_unique<FileUtil::SubIOFile>(
+                std::move(file), static_cast<std::size_t>(ncch_offset),
+                static_cast<std::size_t>(ncch_size));
+            if (!file->IsOpen() || !file->IsGood()) {
+                return Loader::ResultStatus::ErrorInvalidFormat;
+            }
             continue;
         }
 

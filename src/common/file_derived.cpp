@@ -122,26 +122,30 @@ bool SubIOFile::Seek(s64 off, int origin) {
         m_good = false;
         return false;
     }
-    s64 target;
+    u64 base;
     switch (origin) {
     case SEEK_SET:
-        target = off;
+        base = 0;
         break;
     case SEEK_CUR:
-        target = static_cast<s64>(Tell()) + off;
+        base = Tell();
         break;
     case SEEK_END:
-        target = static_cast<s64>(m_sub_file_size) + off;
+        base = m_sub_file_size;
         break;
     default:
         m_good = false;
         return false;
     }
-    if (target < 0 || static_cast<u64>(target) > m_sub_file_size) {
+    const u64 magnitude = off < 0 ? static_cast<u64>(-(off + 1)) + 1
+                                  : static_cast<u64>(off);
+    if (base > m_sub_file_size || (off < 0 && magnitude > base) ||
+        (off >= 0 && magnitude > m_sub_file_size - base)) {
         m_good = false;
         return false;
     }
-    const bool ok = Child()->Seek(static_cast<s64>(m_sub_file_offset) + target, SEEK_SET);
+    const u64 target = off < 0 ? base - magnitude : base + magnitude;
+    const bool ok = Child()->Seek(static_cast<s64>(m_sub_file_offset + target), SEEK_SET);
     if (!ok) {
         m_good = false;
     }
@@ -500,6 +504,11 @@ void CryptoIOFile::serialize(Archive& ar, const unsigned int) {
 
 struct Z3DSWriteIOFile::Z3DSWriteIOFileImpl {
     Z3DSWriteIOFileImpl() {}
+    ~Z3DSWriteIOFileImpl() {
+        if (cstream) {
+            ZSTD_seekable_freeCStream(cstream);
+        }
+    }
     Z3DSWriteIOFileImpl(size_t frame_size) {
         zstd_frame_size = frame_size;
         cstream = ZSTD_seekable_createCStream();
@@ -564,6 +573,9 @@ struct Z3DSWriteIOFile::Z3DSWriteIOFileImpl {
     }
 
     bool Close(IOFileBase* file, size_t written_uncompressed) {
+        if (!cstream) {
+            return false;
+        }
         const size_t out_size = ZSTD_CStreamOutSize();
 
         if (write_buffer.size() < out_size) {
@@ -590,6 +602,7 @@ struct Z3DSWriteIOFile::Z3DSWriteIOFileImpl {
         write_header.uncompressed_size = written_uncompressed;
 
         ZSTD_seekable_freeCStream(cstream);
+        cstream = nullptr;
 
         return WriteHeader(file);
     }
@@ -638,8 +651,12 @@ Z3DSWriteIOFile::~Z3DSWriteIOFile() {
 }
 
 bool Z3DSWriteIOFile::Close() {
-    impl->Close(Child().get(), written_uncompressed);
-    return Child()->Close();
+    if (!Child() || !Child()->IsOpen()) {
+        return true;
+    }
+    const bool finalized = impl->Close(Child().get(), written_uncompressed);
+    const bool closed = Child()->Close();
+    return finalized && closed;
 }
 
 u64 Z3DSWriteIOFile::GetSize() const {

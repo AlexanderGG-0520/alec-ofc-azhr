@@ -344,3 +344,25 @@ concurrent host replacement during reads, changes to unrelated installed
 content or mods, or legacy binaries ignoring the marker. Decoder seek-table
 allocation bounds beyond the wrapper extent remain to audit. Tests added,
 not executed; full build and real signed/seekable fixtures pending. AI-assisted.
+
+
+## Stage 4c-3 — regression gate and final bounded-I/O fixes
+
+Existing TAR/CIA/AM regression sources are registered with the tests target.
+Add a dedicated CTest test named rom-bundle-regression selecting Catch2 [tar].
+Windows runs it as a mandatory check before the legacy non-blocking full
+CTest pass; Linux already runs CTest as a blocking step.
+
+Add generated compressed TAR member roundtrip/EOF/copy tests, a malformed
+NCSD partition test and relative-seek overflow tests. Fix signed overflow
+in SubIOFile::Seek, NCSD partition offset/size multiplication and nested
+NCSD rejection, and Z3DS writer finalization/duplicate close handling.
+No copyrighted ROM fixture is required by these tests.
+
+This is a regression gate, not a completed runtime verification. Existing
+CI jobs were queued at review time. No full local checkout/build was
+available in the editing environment. Real signed CIA/DLC installation,
+state restoration, GUI workflows, Android and platform regressions still
+need successful builds and tests. Multiple DLC groups, external-state
+identity, transactional BCIA replacement and hostile concurrent host edits
+remain unsupported. AI-assisted changes.
