@@ -63,3 +63,23 @@ Per-game launch is rejected rather than silently writing to global settings.
 Native game-specific settings and persistence remain unimplemented. Duplicate
 legacy key resolution is deferred. Add model regression coverage; Android
 compilation and device testing remain required.
+
+## Stage 4 — native per-title overlay
+
+Adapt the native config portion of upstream [#2698](https://github.com/azahar-emu/azahar/pull/2698).
+Use config/custom/<16 uppercase hex title ID>.ini, derived only from the boot loader's
+program ID. No file creation for missing custom configs. Invalid INI files and invalid
+individual overrides fall back to global settings. Use SwitchableSetting's custom
+value rather than overwriting the global value, and restore the selected settings
+when RunCitra exits, including early load failure. Reload follows the boot title,
+not a subsequently activated HOME applet. Load config before graphics API selection.
+
+Initial native allowlist: CPU clock, resolution factor, frame limit/toggle,
+texture filter/sampling, linear filtering, integer scaling and volume.
+Everything else remains global-only, especially plugin/Level256 authorization,
+network credentials, storage/debug settings and renderer backend. Turbo limit
+is deferred because the existing Kotlin and C++ section names differ.
+No new JNI default registration, Kotlin game editor or persistence yet.
+The native reload remains on the existing JNI path; complete runtime thread-safety
+and Android device regression require testing. Added pure C++ parser/path/frame
+limit tests; full build and integration tests pending.

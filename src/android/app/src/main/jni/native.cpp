@@ -1,6 +1,6 @@
 // Copyright 2019-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #include <algorithm>
 #include <codecvt>
@@ -112,6 +112,8 @@ std::condition_variable running_cv;
 // initial Vulkan/EGL surface, resulting in a use-after-free. A recursive mutex is needed
 // due to the locking pattern used in RunCitra().
 std::recursive_mutex surface_mutex;
+// Protected by surface_mutex; tracks the boot title even during HOME transitions.
+u64 active_config_title_id{};
 
 // Signalled by surfaceChanged() whenever s_surface goes from null to non-null. Used by the
 // System::Init() callback to block the renderer (re)creation (initial boot or a
@@ -247,6 +249,26 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
         }
     });
 
+    // Resolve the boot title and load its config before choosing the renderer.
+    u64 program_id{};
+    FileUtil::SetCurrentRomPath(filepath);
+    auto app_loader = Loader::GetLoader(filepath);
+    if (app_loader) {
+        if (app_loader->ReadProgramId(program_id) != Loader::ResultStatus::Success) {
+            program_id = 0;
+        }
+        system.RegisterAppLoaderEarly(app_loader);
+    }
+    active_config_title_id = program_id;
+    SCOPE_EXIT({
+        std::scoped_lock config_lock(surface_mutex);
+        active_config_title_id = 0;
+        Config::RestoreGlobalOverrides();
+    });
+    Config game_config(program_id);
+    system.ApplySettings();
+    Settings::LogSettings();
+
     const auto graphics_api = Settings::GetWorkingGraphicsAPI();
     EGLContext* shared_context;
     switch (graphics_api) {
@@ -285,19 +307,6 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
 #endif
         break;
     }
-
-    // Forces a config reload on game boot, if the user changed settings in the UI
-    Config{};
-    // Replace with game-specific settings
-    u64 program_id{};
-    FileUtil::SetCurrentRomPath(filepath);
-    auto app_loader = Loader::GetLoader(filepath);
-    if (app_loader) {
-        app_loader->ReadProgramId(program_id);
-        system.RegisterAppLoaderEarly(app_loader);
-    }
-    system.ApplySettings();
-    Settings::LogSettings();
 
     Camera::RegisterFactory("image", std::make_unique<Camera::StillImage::Factory>());
 
@@ -987,7 +996,8 @@ jboolean Java_org_citra_citra_1emu_NativeLibrary_getIsSystemTitle(JNIEnv* env,
 
 void Java_org_citra_citra_1emu_NativeLibrary_createConfigFile([[maybe_unused]] JNIEnv* env,
                                                               [[maybe_unused]] jobject obj) {
-    Config{};
+    std::scoped_lock config_lock(surface_mutex);
+    Config config(active_config_title_id);
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_createLogFile([[maybe_unused]] JNIEnv* env,
@@ -1007,14 +1017,9 @@ void Java_org_citra_citra_1emu_NativeLibrary_logUserDirectory(JNIEnv* env,
 
 void Java_org_citra_citra_1emu_NativeLibrary_reloadSettings([[maybe_unused]] JNIEnv* env,
                                                             [[maybe_unused]] jobject obj) {
-    Config{};
+    std::scoped_lock config_lock(surface_mutex);
     Core::System& system{Core::System::GetInstance()};
-
-    // Replace with game-specific settings
-    if (system.IsPoweredOn()) {
-        u64 program_id{};
-        system.GetAppLoader().ReadProgramId(program_id);
-    }
+    Config config(active_config_title_id);
 
     if (multiplayer) {
         multiplayer->UpdateCredentials();
