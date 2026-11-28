@@ -2,13 +2,17 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE file included.
 
+#include <array>
 #include <limits>
+#include <vector>
+#include <cryptopp/sha.h>
 #include <utility>
 #include "common/file_derived.h"
 #include "common/logging/log.h"
 #include "common/tar_file.h"
 #include "core/hle/service/am/am.h"
 #include "core/hle/service/am/bundle_cia_handler.h"
+#include "core/hle/service/am/trust_chain.h"
 #include "core/hle/service/fs/archive.h"
 #include "core/loader/loader.h"
 
@@ -67,6 +71,55 @@ bool BundleCIAHandler::RegisterBundle(const std::string& filename, u64 base_titl
     }
     containers = std::move(pending);
     return true;
+}
+
+std::unique_ptr<FileUtil::IOFileBase> BundleCIAHandler::OpenVerifiedUpdate(u64 title_id) {
+    const auto fail = [] { return std::make_unique<FileUtil::NullIOFile>(); };
+    const auto it = containers.find(title_id);
+    if (!IsBundleUpdate(title_id) || it == containers.end()) {
+        return fail();
+    }
+    auto& container = it->second;
+    auto& ticket = container.GetTicket();
+    const auto& tmd = container.GetTitleMetadata();
+    if (ticket.GetConsoleID() != 0 || VerifyTicket(ticket).IsError() ||
+        VerifyTitleMetadata(tmd).IsError() || !ticket.HasRights(0)) {
+        LOG_ERROR(Service_AM, "Bundled update ticket or TMD verification failed");
+        return fail();
+    }
+    // TMD accessors are positional; content index 0 may be absent in a sparse table.
+    for (std::size_t i = 0; i < tmd.GetContentCount(); ++i) {
+        if (tmd.GetContentIndexByPosition(i) != 0) {
+            continue;
+        }
+        auto file = container.OpenBundleContent(0);
+        constexpr u64 max_content_size = 0xFFFFFFFFULL;
+        const u64 size = tmd.GetContentSizeByIndex(i);
+        if (!file->IsOpen() || !file->IsGood() || size == 0 || size > max_content_size ||
+            file->GetSize() != size) {
+            return fail();
+        }
+        // Use bounded streaming reads; no whole-content allocation.
+        CryptoPP::SHA256 hash;
+        std::vector<u8> buffer(64 * 1024);
+        u64 offset = 0;
+        while (offset < size) {
+            const auto count = static_cast<std::size_t>(std::min<u64>(buffer.size(), size - offset));
+            if (file->ReadAtBytes(buffer.data(), count, static_cast<std::size_t>(offset)) != count) {
+                return fail();
+            }
+            hash.Update(buffer.data(), count);
+            offset += count;
+        }
+        std::array<u8, CryptoPP::SHA256::DIGESTSIZE> digest{};
+        hash.Final(digest.data());
+        if (digest != tmd.GetContentHashByIndex(i) || !file->Seek(0, SEEK_SET)) {
+            LOG_ERROR(Service_AM, "Bundled update content hash mismatch");
+            return fail();
+        }
+        return file;
+    }
+    return fail();
 }
 
 void BundleCIAHandler::Clear() {
