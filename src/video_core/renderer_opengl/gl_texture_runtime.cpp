@@ -427,7 +427,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
             MakeHandle(target, mat->width, mat->height, levels, 1, tuple, DebugName(true, true));
     }
     if (sample_count > 1) {
-        textures[3] = MakeHandle(target, mat->width, mat->height, sample_count, levels,
+        textures[3] = MakeHandle(target, mat->width, mat->height, levels, sample_count,
                                  DEFAULT_TUPLE, DebugName(true, true, sample_count));
     }
 }
