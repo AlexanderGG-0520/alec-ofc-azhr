@@ -2511,8 +2511,10 @@ void GMainWindow::OnCIAInstallReport(Service::AM::InstallStatus status, QString 
     case Service::AM::InstallStatus::ErrorAborted:
         QMessageBox::critical(
             this, tr("Installation aborted"),
-            tr("The installation of %1 was aborted. ROM bundles cannot replace existing "
-               "title content or tickets. Please see the log for more details.")
+            (Service::AM::IsCIAInstallBundlePath(filepath.toStdString())
+                 ? tr("The installation of %1 was aborted. ROM bundles cannot replace existing "
+                      "title content or tickets. Please see the log for more details.")
+                 : tr("The installation of %1 was aborted. Please see the log for more details"))
                 .arg(filename));
         break;
     case Service::AM::InstallStatus::ErrorInvalid:
