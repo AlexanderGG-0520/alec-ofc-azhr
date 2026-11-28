@@ -84,6 +84,7 @@ public:
     CompressFileInfo GetCompressFileInfo() override;
 
     bool IsFileCompressed() override;
+    bool IsFileBundle() override;
 
     std::string GetFilePath() override {
         return filepath;
