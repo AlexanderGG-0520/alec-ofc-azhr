@@ -97,6 +97,7 @@ public:
     u32 GetManualContentID() const;
     u32 GetDLPContentID() const;
     u32 GetContentIDByIndex(std::size_t index) const;
+    u16 GetContentIndexByPosition(std::size_t position) const;
     u16 GetContentTypeByIndex(std::size_t index) const;
     u64 GetContentSizeByIndex(std::size_t index) const;
     u64 GetCombinedContentSize(const CIAHeader* header) const;

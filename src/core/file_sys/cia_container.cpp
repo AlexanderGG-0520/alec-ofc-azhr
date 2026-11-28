@@ -2,15 +2,176 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <limits>
+#include <utility>
 #include <cryptopp/sha.h>
 #include "common/alignment.h"
+#include "common/file_derived.h"
 #include "common/file_util.h"
 #include "common/logging/log.h"
+#include "common/tar_file.h"
 #include "core/file_sys/cia_container.h"
 #include "core/file_sys/file_backend.h"
 #include "core/loader/loader.h"
 
 namespace FileSys {
+
+std::optional<BundleCIALayout> ValidateBundleCIALayout(const CIAHeader& header, u64 file_size) {
+    // Cap metadata allocations before calling the existing CIA parser.
+    constexpr u64 max_section_size = 8 * 1024 * 1024;
+    if (file_size > static_cast<u64>(std::numeric_limits<s64>::max()) ||
+        header.header_size != sizeof(CIAHeader) || header.tik_size == 0 ||
+        header.tmd_size == 0 || header.tik_size > max_section_size ||
+        header.tmd_size > max_section_size || header.cert_size > max_section_size ||
+        header.meta_size > max_section_size ||
+        (header.meta_size != 0 && header.meta_size < CIA_METADATA_SIZE)) {
+        return std::nullopt;
+    }
+    u64 offset = header.header_size;
+    const auto append = [&](u64 size) {
+        if (offset > file_size) {
+            return false;
+        }
+        const u64 padding = (CIA_SECTION_ALIGNMENT - offset % CIA_SECTION_ALIGNMENT) %
+                            CIA_SECTION_ALIGNMENT;
+        if (padding > file_size - offset) {
+            return false;
+        }
+        offset += padding;
+        if (size > file_size - offset) {
+            return false;
+        }
+        offset += size;
+        return true;
+    };
+    if (!append(header.cert_size) || !append(header.tik_size) ||
+        !append(header.tmd_size) || !append(0)) {
+        return std::nullopt;
+    }
+    const u64 content_offset = offset;
+    if (header.content_size == 0 || header.content_size > file_size - offset) {
+        return std::nullopt;
+    }
+    offset += header.content_size;
+    const u64 content_end = offset;
+    if (header.meta_size != 0 && !append(header.meta_size)) {
+        return std::nullopt;
+    }
+    return BundleCIALayout{content_offset, content_end};
+}
+
+Loader::ResultStatus CIAContainer::LoadBundleMember(std::unique_ptr<FileUtil::IOFileBase> file,
+                                                     bool compressed) {
+    // No stale content handles survive a failed reload.
+    bundle_file.reset();
+    bundle_contents.clear();
+    if (!file || !file->IsOpen() || !file->IsGood() ||
+        !file->GetType().HasType(FileUtil::IOType::Type::TarIOFile) ||
+        file->GetType().HasCompressedType()) {
+        return Loader::ResultStatus::ErrorInvalidFormat;
+    }
+    if (compressed) {
+        // Upstream #2679: unwrap the compressed CIA before parsing its CIA header.
+        // Check the outer Z3DS header and bound metadata allocation first.
+        FileUtil::Z3DSFileHeader header{};
+        constexpr u64 max_metadata_size = 1024 * 1024;
+        const u64 size = file->GetSize();
+        if (file->ReadAtBytes(&header, sizeof(header), 0) != sizeof(header) ||
+            header.magic != FileUtil::Z3DSFileHeader::EXPECTED_MAGIC ||
+            header.version != FileUtil::Z3DSFileHeader::EXPECTED_VERSION ||
+            header.underlying_magic != std::array<u8, 4>{'C', 'I', 'A', 0} ||
+            header.header_size < sizeof(header) || header.header_size > size ||
+            header.metadata_size > max_metadata_size ||
+            header.metadata_size > size - header.header_size ||
+            header.compressed_size == 0 ||
+            header.compressed_size != size - header.header_size - header.metadata_size ||
+            header.uncompressed_size < sizeof(CIAHeader) ||
+            header.uncompressed_size > static_cast<u64>(std::numeric_limits<s64>::max())) {
+            return Loader::ResultStatus::ErrorInvalidFormat;
+        }
+        file = std::make_unique<FileUtil::Z3DSReadIOFile>(std::move(file));
+        if (!file->IsGood() || !file->IsOpen()) {
+            return Loader::ResultStatus::ErrorInvalidFormat;
+        }
+    }
+
+    CIAHeader header{};
+    if (file->ReadAtBytes(&header, sizeof(header), 0) != sizeof(header)) {
+        return Loader::ResultStatus::ErrorInvalidFormat;
+    }
+    const auto layout = ValidateBundleCIALayout(header, file->GetSize());
+    if (!layout || !file->Seek(0, SEEK_SET)) {
+        return Loader::ResultStatus::ErrorInvalidFormat;
+    }
+
+    CIAContainer parsed;
+    const auto result = parsed.Load(file.get());
+    if (result != Loader::ResultStatus::Success) {
+        return result;
+    }
+    const auto& tmd = parsed.GetTitleMetadata();
+    if (parsed.GetTicket().GetTitleID() != tmd.GetTitleID()) {
+        return Loader::ResultStatus::ErrorInvalidFormat;
+    }
+    if (tmd.HasEncryptedContent(&header)) {
+        return Loader::ResultStatus::ErrorEncrypted;
+    }
+    // Resolve each TMD chunk using its real content index. A sparse content
+    // bitmap is valid; duplicate, out-of-order or unaccounted entries are not.
+    u64 offset = layout->content_offset;
+    std::optional<u16> previous_index;
+    std::size_t present_count = 0;
+    for (std::size_t i = 0; i < tmd.GetContentCount(); ++i) {
+        const u16 index = tmd.GetContentIndexByPosition(i);
+        if (previous_index && index <= *previous_index) {
+            return Loader::ResultStatus::ErrorInvalidFormat;
+        }
+        previous_index = index;
+        if (!header.IsContentPresent(index)) {
+            continue;
+        }
+        const u64 size = tmd.GetContentSizeByIndex(i);
+        if (size == 0 || size > layout->content_end - offset ||
+            size > std::numeric_limits<std::size_t>::max() ||
+            offset > std::numeric_limits<std::size_t>::max() - size) {
+            return Loader::ResultStatus::ErrorInvalidFormat;
+        }
+        parsed.bundle_contents.push_back({index, offset, size});
+        offset += size;
+        ++present_count;
+    }
+    std::size_t bitmap_count = 0;
+    for (std::size_t i = 0; i < CIA_CONTENT_MAX_COUNT; ++i) {
+        bitmap_count += header.IsContentPresent(i);
+    }
+    if (offset != layout->content_end || present_count == 0 || present_count != bitmap_count) {
+        return Loader::ResultStatus::ErrorInvalidFormat;
+    }
+    parsed.bundle_file = std::move(file);
+    *this = std::move(parsed);
+    return Loader::ResultStatus::Success;
+}
+
+std::unique_ptr<FileUtil::IOFileBase> CIAContainer::OpenBundleContent(u16 index) const {
+    if (bundle_file) {
+        for (const auto& content : bundle_contents) {
+            if (content.index == index) {
+                auto copy = bundle_file->OpenCopy();
+                if (copy && copy->IsOpen() && copy->IsGood()) {
+                    // Preserve read-only behavior even over a compressed member.
+                    auto result = std::make_unique<FileUtil::TarIOFile>(
+                        std::move(copy), static_cast<std::size_t>(content.offset),
+                        static_cast<std::size_t>(content.size));
+                    if (result->IsOpen() && result->IsGood()) {
+                        return result;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    return std::make_unique<FileUtil::NullIOFile>();
+}
 
 Loader::ResultStatus CIAContainer::Load(const FileBackend& backend) {
     std::vector<u8> header_data(sizeof(CIAHeader));

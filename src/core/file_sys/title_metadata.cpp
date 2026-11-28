@@ -169,6 +169,10 @@ u32 TitleMetadata::GetDLPContentID() const {
     return tmd_chunks[TMDContentIndex::DLP].id;
 }
 
+u16 TitleMetadata::GetContentIndexByPosition(std::size_t position) const {
+    return tmd_chunks[position].index;
+}
+
 u32 TitleMetadata::GetContentIDByIndex(std::size_t index) const {
     return tmd_chunks[index].id;
 }
