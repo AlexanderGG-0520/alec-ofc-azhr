@@ -1,6 +1,6 @@
 // Copyright 2022-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 // Originally MIT-licensed code from The Pixellizer Group
 
@@ -218,6 +218,7 @@ public:
     void OnProcessRun(Kernel::Process& process, Kernel::KernelSystem& kernel);
     void OnProcessExit(Kernel::Process& process, Kernel::KernelSystem& kernel);
     void OnProcessDestroyed(Kernel::Process& process);
+    std::string GetPluginSDMCPath() const;
     bool TracePluginSVC(const Kernel::Process& process, const Kernel::Thread& thread, u32 pc,
                         u32 svc_id, const char* svc_name, const char* service_name, u32 type,
                         s32 param, const std::array<u32, 8>& registers);
