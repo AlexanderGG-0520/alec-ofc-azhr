@@ -1115,4 +1115,19 @@
     <string name="update_check_channel_stable">Stable</string>
     <string name="update_check_channel_prerelease">Prerelease</string>
 
+    <string name="game_specific_settings">Game-specific settings</string>
+    <string name="game_settings_hint">Only overrides are saved for this title. Changes take effect the next time the game starts.</string>
+    <string name="game_settings_inherit">Use global setting (%1$s)</string>
+    <string name="game_settings_override">Override: %1$s</string>
+    <string name="game_settings_save">Save</string>
+    <string name="game_settings_clear">Use global settings for all</string>
+    <string name="game_settings_clear_message">Remove all supported overrides for this title? Changes are not saved until you select Save.</string>
+    <string name="game_settings_discard">Discard unsaved changes?</string>
+    <string name="game_settings_discard_action">Discard</string>
+    <string name="game_settings_load_failed">Unable to open game-specific settings. Check the configuration files and storage access.</string>
+    <string name="game_settings_invalid_value">Enter a value from %1$s to %2$s.</string>
+    <string name="game_settings_on">On</string>
+    <string name="game_settings_off">Off</string>
+    <string name="game_settings_apply">Apply</string>
+    <string name="game_settings_inherit_action">Use global</string>
 </resources>
