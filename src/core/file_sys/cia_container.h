@@ -6,6 +6,8 @@
 
 #include <array>
 #include <memory>
+#include <optional>
+#include <vector>
 #include <span>
 #include <string>
 #include "common/common_types.h"
@@ -45,7 +47,7 @@ struct CIAHeader {
         // The content_present is a bit array which defines which content in the TMD
         // is included in the CIA, so check the bit for this index and add if set.
         // The bits in the content index are arranged w/ index 0 as the MSB, 7 as the LSB, etc.
-        return (content_present[index >> 3] & (0x80 >> (index & 7))) != 0;
+        return index < CIA_CONTENT_MAX_COUNT && (content_present[index >> 3] & (0x80 >> (index & 7))) != 0;
     }
     void SetContentPresent(u16 index) {
         content_present[index >> 3] |= (0x80 >> (index & 7));
@@ -53,6 +55,15 @@ struct CIAHeader {
 };
 
 static_assert(sizeof(CIAHeader) == CIA_HEADER_SIZE, "CIA Header structure size is wrong");
+
+// Strict layout preflight for read-only bundled CIA members. Unlike the streaming
+// installer, the complete logical member size is known before parsing.
+struct BundleCIALayout {
+    u64 content_offset;
+    u64 content_end;
+};
+
+std::optional<BundleCIALayout> ValidateBundleCIALayout(const CIAHeader& header, u64 file_size);
 
 /**
  * Helper which implements an interface to read and write CTR Installable Archive (CIA) files.
@@ -66,6 +77,12 @@ public:
     Loader::ResultStatus Load(const FileBackend& backend);
     Loader::ResultStatus Load(FileUtil::IOFileBase* file);
     Loader::ResultStatus Load(std::span<const u8> header_data);
+
+    // Parses one bounded TAR member; no installation, authorization or registration.
+    Loader::ResultStatus LoadBundleMember(std::unique_ptr<FileUtil::IOFileBase> file,
+                                          bool compressed);
+    // Uses the actual TMD content index, not its position in the chunk table.
+    std::unique_ptr<FileUtil::IOFileBase> OpenBundleContent(u16 index) const;
 
     // Load parts of CIAs (for CIAs streamed in)
     Loader::ResultStatus LoadHeader(std::span<const u8> header_data, std::size_t offset = 0);
@@ -114,6 +131,13 @@ private:
     std::unique_ptr<Loader::SMDH> cia_smdh;
     Ticket cia_ticket;
     TitleMetadata cia_tmd;
+    struct BundleContent {
+        u16 index;
+        u64 offset;
+        u64 size;
+    };
+    std::unique_ptr<FileUtil::IOFileBase> bundle_file;
+    std::vector<BundleContent> bundle_contents;
 };
 
 } // namespace FileSys
