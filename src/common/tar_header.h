@@ -94,6 +94,22 @@ inline bool IsCIAInstallBundle(std::span<const Member> members) {
     return cias != 0;
 }
 
+enum class BundleKind { NCSD, NCCH, CIA };
+
+// Determine the outer format from the member names, not from the output path.
+inline std::optional<BundleKind> ClassifyBundle(std::span<const Member> members) {
+    if (members.empty() || members.size() > MaxFiles) {
+        return std::nullopt;
+    }
+    if (IsCIAInstallBundle(members)) {
+        return BundleKind::CIA;
+    }
+    if (const auto rom = SelectStandaloneRom(members, true)) {
+        return rom->ncsd ? BundleKind::NCSD : BundleKind::NCCH;
+    }
+    return std::nullopt;
+}
+
 inline bool IsZero(const Block& block) {
     return std::ranges::all_of(block, [](auto byte) { return byte == 0; });
 }
