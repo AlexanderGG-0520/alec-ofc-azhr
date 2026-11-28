@@ -4,7 +4,9 @@
 
 #include <limits>
 #include <catch2/catch_test_macros.hpp>
+#include "common/file_util.h"
 #include "core/file_sys/cia_container.h"
+#include "core/loader/loader.h"
 
 using namespace FileSys;
 
@@ -45,4 +47,13 @@ TEST_CASE("CIA content bitmap is bounded", "[core][cia][tar]") {
     REQUIRE_FALSE(header.IsContentPresent(1));
     REQUIRE_FALSE(header.IsContentPresent(0x10000));
     REQUIRE_FALSE(header.IsContentPresent(std::numeric_limits<std::size_t>::max()));
+}
+
+
+TEST_CASE("Failed bundle CIA reload clears the complete stream", "[core][cia][tar]") {
+    FileSys::CIAContainer container;
+    REQUIRE_FALSE(container.OpenBundleCIA()->IsOpen());
+    REQUIRE(container.LoadBundleMember(nullptr, false) != Loader::ResultStatus::Success);
+    REQUIRE_FALSE(container.OpenBundleCIA()->IsOpen());
+    REQUIRE_FALSE(container.HasBundleContent(0));
 }
