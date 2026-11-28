@@ -6,6 +6,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include "common/common_types.h"
@@ -34,6 +35,23 @@ constexpr bool IsBundleUpdate(u64 title_id) {
     return (title_id >> 32) == 0x0004000E;
 }
 
+constexpr bool IsBundleDLC(u64 title_id) {
+    return (title_id >> 32) == 0x0004008C;
+}
+
+struct BundleDLCContentInfo {
+    u16 index;
+    u16 type;
+    u32 id;
+    u64 size;
+    bool owned;
+    bool present;
+};
+
+constexpr bool CanOpenBundleDLC(u64 selected_title, u64 requested_title, u32 index) {
+    return IsBundleDLC(selected_title) && selected_title == requested_title && index <= 0xFFFF;
+}
+
 // Session-local parsed dependency catalog. Registration does NOT confer rights.
 // Do not wire these lookups to guest services until authorization is implemented.
 class BundleCIAHandler {
@@ -44,6 +62,8 @@ public:
     // Boot-only update access. Requires a common signed ticket, signed TMD,
     // content rights, and a matching SHA-256 digest. Never grants DLC rights.
     std::unique_ptr<FileUtil::IOFileBase> OpenVerifiedUpdate(u64 title_id);
+    std::optional<std::vector<BundleDLCContentInfo>> GetVerifiedDLCContents(u64 title_id);
+    std::unique_ptr<FileUtil::IOFileBase> OpenVerifiedDLC(u64 title_id, u32 index);
 
     std::vector<u64> List() const;
     bool HasTitle(u64 title_id, FS::MediaType media_type) const;
@@ -55,6 +75,7 @@ public:
                                                         u64 content_index) const;
 
 private:
+    std::unique_ptr<FileUtil::IOFileBase> OpenVerifiedContent(u64 title_id, u16 index);
     const FileSys::CIAContainer* Find(u64 title_id, FS::MediaType media_type) const;
     std::map<u64, FileSys::CIAContainer> containers;
 };
