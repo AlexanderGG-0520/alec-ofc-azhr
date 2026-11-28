@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.ui
 
@@ -60,6 +60,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
 
     private val settingsActivity get() = fragmentView.activityView as SettingsActivity
     private val settings get() = fragmentView.activityView!!.settings
+    private val editing get() = checkNotNull(settings.editing)
     private lateinit var settingsAdapter: SettingsAdapter
 
     private lateinit var preferences: SharedPreferences
@@ -80,13 +81,12 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             return
         }
 
-        val section = settings.getSection(setting.section!!)!!
-        if (section.getSetting(setting.key!!) == null) {
-            section.putSetting(setting)
-        }
+        // INI-backed adapters already wrote to the detached editor.
+        // Non-INI items retain their existing setters (preferences/system data).
     }
 
     fun loadSettingsList() {
+        if (settings.editing == null) return
         if (!TextUtils.isEmpty(gameId)) {
             settingsActivity.setToolbarTitle("Application Settings: $gameId")
         }
@@ -247,7 +247,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
         sl.apply {
             add(
                 SwitchSetting(
-                    BooleanSetting.USE_FRAME_LIMIT,
+                    editing.bind(BooleanSetting.USE_FRAME_LIMIT),
                     R.string.frame_limit_enable,
                     R.string.frame_limit_enable_description,
                     BooleanSetting.USE_FRAME_LIMIT.key,
@@ -256,7 +256,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.FRAME_LIMIT,
+                    editing.bind(IntSetting.FRAME_LIMIT),
                     R.string.frame_limit_slider,
                     R.string.frame_limit_slider_description,
                     1,
@@ -268,7 +268,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.TURBO_LIMIT,
+                    editing.bind(IntSetting.TURBO_LIMIT),
                     R.string.turbo_limit,
                     R.string.turbo_limit_description,
                     100,
@@ -280,7 +280,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.CHECK_FOR_UPDATES,
+                    editing.bind(BooleanSetting.CHECK_FOR_UPDATES),
                     R.string.check_for_updates,
                     R.string.check_for_updates_description,
                     BooleanSetting.CHECK_FOR_UPDATES.key,
@@ -291,19 +291,19 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             if (!BuildUtil.isGooglePlayBuild) {
                 add(
                     SingleChoiceSetting(
-                        IntSetting.UPDATE_CHECK_CHANNEL,
+                        editing.bind(IntSetting.UPDATE_CHECK_CHANNEL),
                         R.string.update_check_channel,
                         R.string.update_check_channel_description,
                         R.array.updateCheckChannels,
                         R.array.updateCheckChannelsValues,
                         IntSetting.UPDATE_CHECK_CHANNEL.key,
                         IntSetting.UPDATE_CHECK_CHANNEL.defaultValue,
-                        isEnabled = (!BuildConfig.DEBUG && BooleanSetting.CHECK_FOR_UPDATES.boolean)
+                        isEnabled = (!BuildConfig.DEBUG && editing.bind(BooleanSetting.CHECK_FOR_UPDATES).boolean)
                     )
                 )
                 add(
                     SwitchSetting(
-                        BooleanSetting.ANDROID_HIDE_IMAGES,
+                        editing.bind(BooleanSetting.ANDROID_HIDE_IMAGES),
                         R.string.android_hide_images,
                         R.string.android_hide_images_description,
                         BooleanSetting.ANDROID_HIDE_IMAGES.key,
@@ -319,7 +319,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
     private fun checkCountryCompatibility() {
         if (countryCompatibilityChanged) {
             countryCompatibilityChanged = false
-            val compatFlags = SystemSaveGame.getCountryCompatibility(IntSetting.EMULATED_REGION.int)
+            val compatFlags = SystemSaveGame.getCountryCompatibility(editing.bind(IntSetting.EMULATED_REGION).int)
             if (compatFlags != 0) {
                 var message = ""
                 if (compatFlags and 1 != 0) {
@@ -355,7 +355,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.emulation_settings))
             add(
                 SwitchSetting(
-                    BooleanSetting.NEW_3DS,
+                    editing.bind(BooleanSetting.NEW_3DS),
                     R.string.new_3ds,
                     0,
                     BooleanSetting.NEW_3DS.key,
@@ -364,7 +364,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.LLE_APPLETS,
+                    editing.bind(BooleanSetting.LLE_APPLETS),
                     R.string.lle_applets,
                     0,
                     BooleanSetting.LLE_APPLETS.key,
@@ -373,7 +373,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.REQUIRED_ONLINE_LLE_MODULES,
+                    editing.bind(BooleanSetting.REQUIRED_ONLINE_LLE_MODULES),
                     R.string.enable_required_online_lle_modules,
                     R.string.enable_required_online_lle_modules_desc,
                     BooleanSetting.REQUIRED_ONLINE_LLE_MODULES.key,
@@ -384,12 +384,12 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             val regionSetting = object : AbstractIntSetting {
                 override var int: Int
                     get() {
-                        val ret = IntSetting.EMULATED_REGION.int
+                        val ret = editing.bind(IntSetting.EMULATED_REGION).int
                         checkCountryCompatibility()
                         return ret
                     }
                     set(value) {
-                        IntSetting.EMULATED_REGION.int = value
+                        editing.bind(IntSetting.EMULATED_REGION).int = value
                         countryCompatibilityChanged = true
                         checkCountryCompatibility()
                     }
@@ -410,7 +410,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.APPLY_REGION_FREE_PATCH,
+                    editing.bind(BooleanSetting.APPLY_REGION_FREE_PATCH),
                     R.string.apply_region_free_patch,
                     R.string.apply_region_free_patch_desc,
                     BooleanSetting.APPLY_REGION_FREE_PATCH.key,
@@ -501,7 +501,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.STEPS_PER_HOUR,
+                    editing.bind(IntSetting.STEPS_PER_HOUR),
                     R.string.steps_per_hour,
                     R.string.steps_per_hour_description,
                     0,
@@ -597,7 +597,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.clock))
             add(
                 SingleChoiceSetting(
-                    IntSetting.INIT_CLOCK,
+                    editing.bind(IntSetting.INIT_CLOCK),
                     R.string.init_clock,
                     R.string.init_clock_description,
                     R.array.systemClockNames,
@@ -608,7 +608,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 DateTimeSetting(
-                    StringSetting.INIT_TIME,
+                    editing.bind(StringSetting.INIT_TIME),
                     R.string.simulated_clock,
                     R.string.simulated_clock_description,
                     StringSetting.INIT_TIME.key,
@@ -619,7 +619,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.plugin_loader))
             add(
                 SwitchSetting(
-                    BooleanSetting.PLUGIN_LOADER,
+                    editing.bind(BooleanSetting.PLUGIN_LOADER),
                     R.string.plugin_loader,
                     R.string.plugin_loader_description,
                     BooleanSetting.PLUGIN_LOADER.key,
@@ -628,7 +628,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.ALLOW_PLUGIN_LOADER,
+                    editing.bind(BooleanSetting.ALLOW_PLUGIN_LOADER),
                     R.string.allow_plugin_loader,
                     R.string.allow_plugin_loader_description,
                     BooleanSetting.ALLOW_PLUGIN_LOADER.key,
@@ -637,7 +637,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.LEVEL256_COMPATIBILITY,
+                    editing.bind(BooleanSetting.LEVEL256_COMPATIBILITY),
                     R.string.level256_compatibility,
                     R.string.level256_compatibility_description,
                     BooleanSetting.LEVEL256_COMPATIBILITY.key,
@@ -646,7 +646,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.LEVEL256_REGISTRATION_DIAGNOSTICS,
+                    editing.bind(BooleanSetting.LEVEL256_REGISTRATION_DIAGNOSTICS),
                     R.string.level256_registration_diagnostics,
                     R.string.level256_registration_diagnostics_description,
                     BooleanSetting.LEVEL256_REGISTRATION_DIAGNOSTICS.key,
@@ -656,7 +656,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.storage))
             add(
                 SwitchSetting(
-                    BooleanSetting.COMPRESS_INSTALLED_CIA_CONTENT,
+                    editing.bind(BooleanSetting.COMPRESS_INSTALLED_CIA_CONTENT),
                     R.string.compress_cia_installs,
                     R.string.compress_cia_installs_description,
                     BooleanSetting.COMPRESS_INSTALLED_CIA_CONTENT.key,
@@ -665,7 +665,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.ASYNC_FS_OPERATIONS,
+                    editing.bind(BooleanSetting.ASYNC_FS_OPERATIONS),
                     R.string.async_fs_operations,
                     R.string.async_fs_operations_description,
                     BooleanSetting.ASYNC_FS_OPERATIONS.key,
@@ -742,7 +742,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.inner_camera))
             add(
                 StringSingleChoiceSetting(
-                    StringSetting.CAMERA_INNER_NAME,
+                    editing.bind(StringSetting.CAMERA_INNER_NAME),
                     R.string.image_source,
                     R.string.image_source_description,
                     imageSourceNames,
@@ -754,7 +754,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             if (haveCameraDevices) {
                 add(
                     StringSingleChoiceSetting(
-                        StringSetting.CAMERA_INNER_CONFIG,
+                        editing.bind(StringSetting.CAMERA_INNER_CONFIG),
                         R.string.camera_device,
                         R.string.camera_device_description,
                         cameraDeviceNameList.toTypedArray(),
@@ -766,7 +766,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             }
             add(
                 SingleChoiceSetting(
-                    IntSetting.CAMERA_INNER_FLIP,
+                    editing.bind(IntSetting.CAMERA_INNER_FLIP),
                     R.string.image_flip,
                     0,
                     R.array.cameraFlipNames,
@@ -779,7 +779,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.outer_left_camera))
             add(
                 StringSingleChoiceSetting(
-                    StringSetting.CAMERA_OUTER_LEFT_NAME,
+                    editing.bind(StringSetting.CAMERA_OUTER_LEFT_NAME),
                     R.string.image_source,
                     R.string.image_source_description,
                     imageSourceNames,
@@ -791,7 +791,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             if (haveCameraDevices) {
                 add(
                     StringSingleChoiceSetting(
-                        StringSetting.CAMERA_OUTER_LEFT_CONFIG,
+                        editing.bind(StringSetting.CAMERA_OUTER_LEFT_CONFIG),
                         R.string.camera_device,
                         R.string.camera_device_description,
                         cameraDeviceNameList.toTypedArray(),
@@ -803,7 +803,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             }
             add(
                 SingleChoiceSetting(
-                    IntSetting.CAMERA_OUTER_LEFT_FLIP,
+                    editing.bind(IntSetting.CAMERA_OUTER_LEFT_FLIP),
                     R.string.image_flip,
                     0,
                     R.array.cameraFlipNames,
@@ -816,7 +816,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.outer_right_camera))
             add(
                 StringSingleChoiceSetting(
-                    StringSetting.CAMERA_OUTER_RIGHT_NAME,
+                    editing.bind(StringSetting.CAMERA_OUTER_RIGHT_NAME),
                     R.string.image_source,
                     R.string.image_source_description,
                     imageSourceNames,
@@ -828,7 +828,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             if (haveCameraDevices) {
                 add(
                     StringSingleChoiceSetting(
-                        StringSetting.CAMERA_OUTER_RIGHT_CONFIG,
+                        editing.bind(StringSetting.CAMERA_OUTER_RIGHT_CONFIG),
                         R.string.camera_device,
                         R.string.camera_device_description,
                         cameraDeviceNameList.toTypedArray(),
@@ -840,7 +840,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             }
             add(
                 SingleChoiceSetting(
-                    IntSetting.CAMERA_OUTER_RIGHT_FLIP,
+                    editing.bind(IntSetting.CAMERA_OUTER_RIGHT_FLIP),
                     R.string.image_flip,
                     0,
                     R.array.cameraFlipNames,
@@ -921,7 +921,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.miscellaneous))
             add(
                 SwitchSetting(
-                    BooleanSetting.USE_ARTIC_BASE_CONTROLLER,
+                    editing.bind(BooleanSetting.USE_ARTIC_BASE_CONTROLLER),
                     R.string.use_artic_base_controller,
                     R.string.use_artic_base_controller_description,
                     BooleanSetting.USE_ARTIC_BASE_CONTROLLER.key,
@@ -931,7 +931,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
 
             add(
                 MultiChoiceSetting(
-                    IntListSetting.COMBO_BUTTON_BUTTONS,
+                    editing.bind(IntListSetting.COMBO_BUTTON_BUTTONS),
                     R.string.combo_button_settings,
                     R.string.combo_button_settings_description,
                     R.array.comboOptions,
@@ -965,7 +965,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.renderer))
             add(
                 SingleChoiceSetting(
-                    IntSetting.GRAPHICS_API,
+                    editing.bind(IntSetting.GRAPHICS_API),
                     R.string.graphics_api,
                     0,
                     R.array.graphicsApiNames,
@@ -978,7 +978,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.SPIRV_SHADER_GEN,
+                    editing.bind(BooleanSetting.SPIRV_SHADER_GEN),
                     R.string.spirv_shader_gen,
                     R.string.spirv_shader_gen_description,
                     BooleanSetting.SPIRV_SHADER_GEN.key,
@@ -987,7 +987,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.DISABLE_SPIRV_OPTIMIZER,
+                    editing.bind(BooleanSetting.DISABLE_SPIRV_OPTIMIZER),
                     R.string.disable_spirv_optimizer,
                     R.string.disable_spirv_optimizer_description,
                     BooleanSetting.DISABLE_SPIRV_OPTIMIZER.key,
@@ -996,7 +996,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.ASYNC_SHADERS,
+                    editing.bind(BooleanSetting.ASYNC_SHADERS),
                     R.string.async_shaders,
                     R.string.async_shaders_description,
                     BooleanSetting.ASYNC_SHADERS.key,
@@ -1005,7 +1005,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SingleChoiceSetting(
-                    IntSetting.RESOLUTION_FACTOR,
+                    editing.bind(IntSetting.RESOLUTION_FACTOR),
                     R.string.internal_resolution,
                     R.string.internal_resolution_description,
                     R.array.resolutionFactorNames,
@@ -1016,7 +1016,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.USE_INTEGER_SCALING,
+                    editing.bind(BooleanSetting.USE_INTEGER_SCALING),
                     R.string.use_integer_scaling,
                     R.string.use_integer_scaling_description,
                     BooleanSetting.USE_INTEGER_SCALING.key,
@@ -1025,7 +1025,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.LINEAR_FILTERING,
+                    editing.bind(BooleanSetting.LINEAR_FILTERING),
                     R.string.linear_filtering,
                     R.string.linear_filtering_description,
                     BooleanSetting.LINEAR_FILTERING.key,
@@ -1034,7 +1034,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.SHADERS_ACCURATE_MUL,
+                    editing.bind(BooleanSetting.SHADERS_ACCURATE_MUL),
                     R.string.shaders_accurate_mul,
                     R.string.shaders_accurate_mul_description,
                     BooleanSetting.SHADERS_ACCURATE_MUL.key,
@@ -1043,7 +1043,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.DISK_SHADER_CACHE,
+                    editing.bind(BooleanSetting.DISK_SHADER_CACHE),
                     R.string.use_disk_shader_cache,
                     R.string.use_disk_shader_cache_description,
                     BooleanSetting.DISK_SHADER_CACHE.key,
@@ -1052,7 +1052,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SingleChoiceSetting(
-                    IntSetting.TEXTURE_FILTER,
+                    editing.bind(IntSetting.TEXTURE_FILTER),
                     R.string.texture_filter_name,
                     R.string.texture_filter_description,
                     R.array.textureFilterNames,
@@ -1063,7 +1063,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.DELAY_RENDER_THREAD_US,
+                    editing.bind(IntSetting.DELAY_RENDER_THREAD_US),
                     R.string.delay_render_thread,
                     R.string.delay_render_thread_description,
                     0,
@@ -1077,7 +1077,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.stereoscopy))
             add(
                 SingleChoiceSetting(
-                    IntSetting.RENDER_3D_WHICH_DISPLAY,
+                    editing.bind(IntSetting.RENDER_3D_WHICH_DISPLAY),
                     R.string.render_3d_which_display,
                     R.string.render_3d_which_display_description,
                     R.array.render3dWhichDisplay,
@@ -1088,7 +1088,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SingleChoiceSetting(
-                    IntSetting.STEREOSCOPIC_3D_MODE,
+                    editing.bind(IntSetting.STEREOSCOPIC_3D_MODE),
                     R.string.render3d,
                     R.string.render3d_description,
                     R.array.render3dModes,
@@ -1096,13 +1096,13 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
                     IntSetting.STEREOSCOPIC_3D_MODE.key,
                     IntSetting.STEREOSCOPIC_3D_MODE.defaultValue,
                     isEnabled =
-                        IntSetting.RENDER_3D_WHICH_DISPLAY.int != StereoWhichDisplay.NONE.int
+                        editing.bind(IntSetting.RENDER_3D_WHICH_DISPLAY).int != StereoWhichDisplay.NONE.int
                 )
             )
 
             add(
                 SliderSetting(
-                    IntSetting.STEREOSCOPIC_3D_DEPTH,
+                    editing.bind(IntSetting.STEREOSCOPIC_3D_DEPTH),
                     R.string.factor3d,
                     R.string.factor3d_description,
                     0,
@@ -1114,7 +1114,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.DISABLE_RIGHT_EYE_RENDER,
+                    editing.bind(BooleanSetting.DISABLE_RIGHT_EYE_RENDER),
                     R.string.disable_right_eye_render,
                     R.string.disable_right_eye_render_description,
                     BooleanSetting.DISABLE_RIGHT_EYE_RENDER.key,
@@ -1124,20 +1124,20 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
 
             add(
                 SwitchSetting(
-                    BooleanSetting.SWAP_EYES_3D,
+                    editing.bind(BooleanSetting.SWAP_EYES_3D),
                     R.string.swap_eyes_3d,
                     R.string.swap_eyes_3d_description,
                     BooleanSetting.SWAP_EYES_3D.key,
                     BooleanSetting.SWAP_EYES_3D.defaultValue,
                     isEnabled =
-                        IntSetting.RENDER_3D_WHICH_DISPLAY.int != StereoWhichDisplay.NONE.int
+                        editing.bind(IntSetting.RENDER_3D_WHICH_DISPLAY).int != StereoWhichDisplay.NONE.int
                 )
             )
 
             add(HeaderSetting(R.string.cardboard_vr))
             add(
                 SliderSetting(
-                    IntSetting.CARDBOARD_SCREEN_SIZE,
+                    editing.bind(IntSetting.CARDBOARD_SCREEN_SIZE),
                     R.string.cardboard_screen_size,
                     R.string.cardboard_screen_size_description,
                     30,
@@ -1145,12 +1145,12 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
                     "%",
                     IntSetting.CARDBOARD_SCREEN_SIZE.key,
                     IntSetting.CARDBOARD_SCREEN_SIZE.defaultValue.toFloat(),
-                    isEnabled = IntSetting.STEREOSCOPIC_3D_MODE.int == StereoMode.CARDBOARD_VR.int
+                    isEnabled = editing.bind(IntSetting.STEREOSCOPIC_3D_MODE).int == StereoMode.CARDBOARD_VR.int
                 )
             )
             add(
                 SliderSetting(
-                    IntSetting.CARDBOARD_X_SHIFT,
+                    editing.bind(IntSetting.CARDBOARD_X_SHIFT),
                     R.string.cardboard_x_shift,
                     R.string.cardboard_x_shift_description,
                     -100,
@@ -1158,12 +1158,12 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
                     "%",
                     IntSetting.CARDBOARD_X_SHIFT.key,
                     IntSetting.CARDBOARD_X_SHIFT.defaultValue.toFloat(),
-                    isEnabled = IntSetting.STEREOSCOPIC_3D_MODE.int == StereoMode.CARDBOARD_VR.int
+                    isEnabled = editing.bind(IntSetting.STEREOSCOPIC_3D_MODE).int == StereoMode.CARDBOARD_VR.int
                 )
             )
             add(
                 SliderSetting(
-                    IntSetting.CARDBOARD_Y_SHIFT,
+                    editing.bind(IntSetting.CARDBOARD_Y_SHIFT),
                     R.string.cardboard_y_shift,
                     R.string.cardboard_y_shift_description,
                     -100,
@@ -1171,14 +1171,14 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
                     "%",
                     IntSetting.CARDBOARD_Y_SHIFT.key,
                     IntSetting.CARDBOARD_Y_SHIFT.defaultValue.toFloat(),
-                    isEnabled = IntSetting.STEREOSCOPIC_3D_MODE.int == StereoMode.CARDBOARD_VR.int
+                    isEnabled = editing.bind(IntSetting.STEREOSCOPIC_3D_MODE).int == StereoMode.CARDBOARD_VR.int
                 )
             )
 
             add(HeaderSetting(R.string.utility))
             add(
                 SwitchSetting(
-                    BooleanSetting.DUMP_TEXTURES,
+                    editing.bind(BooleanSetting.DUMP_TEXTURES),
                     R.string.dump_textures,
                     R.string.dump_textures_description,
                     BooleanSetting.DUMP_TEXTURES.key,
@@ -1187,7 +1187,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.CUSTOM_TEXTURES,
+                    editing.bind(BooleanSetting.CUSTOM_TEXTURES),
                     R.string.custom_textures,
                     R.string.custom_textures_description,
                     BooleanSetting.CUSTOM_TEXTURES.key,
@@ -1196,7 +1196,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.ASYNC_CUSTOM_LOADING,
+                    editing.bind(BooleanSetting.ASYNC_CUSTOM_LOADING),
                     R.string.async_custom_loading,
                     R.string.async_custom_loading_description,
                     BooleanSetting.ASYNC_CUSTOM_LOADING.key,
@@ -1207,7 +1207,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.advanced))
             add(
                 SingleChoiceSetting(
-                    IntSetting.TEXTURE_SAMPLING,
+                    editing.bind(IntSetting.TEXTURE_SAMPLING),
                     R.string.texture_sampling_name,
                     R.string.texture_sampling_description,
                     R.array.textureSamplingNames,
@@ -1218,7 +1218,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.USE_SKIP_DUPLICATE_FRAMES,
+                    editing.bind(BooleanSetting.USE_SKIP_DUPLICATE_FRAMES),
                     R.string.use_skip_duplicate_frames,
                     R.string.use_skip_duplicate_frames_description,
                     BooleanSetting.USE_SKIP_DUPLICATE_FRAMES.key,
@@ -1230,7 +1230,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             // and crashes Citra.
             // add(
             //     SwitchSetting(
-            //         BooleanSetting.PRELOAD_TEXTURES,
+            //         editing.bind(BooleanSetting.PRELOAD_TEXTURES),
             //         R.string.preload_textures,
             //         R.string.preload_textures_description,
             //         BooleanSetting.PRELOAD_TEXTURES.key,
@@ -1245,7 +1245,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
         sl.apply {
             add(
                 SingleChoiceSetting(
-                    IntSetting.ORIENTATION_OPTION,
+                    editing.bind(IntSetting.ORIENTATION_OPTION),
                     R.string.layout_screen_orientation,
                     0,
                     R.array.screenOrientations,
@@ -1256,7 +1256,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.EXPAND_TO_CUTOUT_AREA,
+                    editing.bind(BooleanSetting.EXPAND_TO_CUTOUT_AREA),
                     R.string.expand_to_cutout_area,
                     R.string.expand_to_cutout_area_description,
                     BooleanSetting.EXPAND_TO_CUTOUT_AREA.key,
@@ -1265,7 +1265,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SingleChoiceSetting(
-                    IntSetting.SCREEN_LAYOUT,
+                    editing.bind(IntSetting.SCREEN_LAYOUT),
                     R.string.emulation_switch_screen_layout,
                     0,
                     R.array.landscapeLayouts,
@@ -1276,7 +1276,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.UPRIGHT_SCREEN,
+                    editing.bind(BooleanSetting.UPRIGHT_SCREEN),
                     R.string.emulation_rotate_upright,
                     0,
                     BooleanSetting.UPRIGHT_SCREEN.key,
@@ -1285,7 +1285,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 MultiChoiceSetting(
-                    IntListSetting.LAYOUTS_TO_CYCLE,
+                    editing.bind(IntListSetting.LAYOUTS_TO_CYCLE),
                     R.string.layouts_to_cycle,
                     R.string.layouts_to_cycle_description,
                     R.array.landscapeLayouts,
@@ -1296,7 +1296,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SingleChoiceSetting(
-                    IntSetting.PORTRAIT_SCREEN_LAYOUT,
+                    editing.bind(IntSetting.PORTRAIT_SCREEN_LAYOUT),
                     R.string.emulation_switch_portrait_layout,
                     0,
                     R.array.portraitLayouts,
@@ -1307,7 +1307,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.ENABLE_SECONDARY_DISPLAY,
+                    editing.bind(BooleanSetting.ENABLE_SECONDARY_DISPLAY),
                     R.string.emulation_secondary_display_enable,
                     R.string.emulation_secondary_display_enable_description,
                     BooleanSetting.ENABLE_SECONDARY_DISPLAY.key,
@@ -1316,31 +1316,31 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SingleChoiceSetting(
-                    IntSetting.SECONDARY_DISPLAY_LAYOUT,
+                    editing.bind(IntSetting.SECONDARY_DISPLAY_LAYOUT),
                     R.string.emulation_switch_secondary_layout,
                     R.string.emulation_switch_secondary_layout_description,
                     R.array.secondaryLayouts,
                     R.array.secondaryLayoutValues,
                     IntSetting.SECONDARY_DISPLAY_LAYOUT.key,
                     IntSetting.SECONDARY_DISPLAY_LAYOUT.defaultValue,
-                    BooleanSetting.ENABLE_SECONDARY_DISPLAY.boolean
+                    editing.bind(BooleanSetting.ENABLE_SECONDARY_DISPLAY).boolean
                 )
             )
             add(
                 SingleChoiceSetting(
-                    IntSetting.ASPECT_RATIO,
+                    editing.bind(IntSetting.ASPECT_RATIO),
                     R.string.emulation_aspect_ratio,
                     0,
                     R.array.aspectRatioNames,
                     R.array.aspectRatioValues,
                     IntSetting.ASPECT_RATIO.key,
                     IntSetting.ASPECT_RATIO.defaultValue,
-                    isEnabled = IntSetting.SCREEN_LAYOUT.int == ScreenLayout.SINGLE_SCREEN.int
+                    isEnabled = editing.bind(IntSetting.SCREEN_LAYOUT).int == ScreenLayout.SINGLE_SCREEN.int
                 )
             )
             add(
                 SingleChoiceSetting(
-                    IntSetting.SMALL_SCREEN_POSITION,
+                    editing.bind(IntSetting.SMALL_SCREEN_POSITION),
                     R.string.emulation_small_screen_position,
                     R.string.small_screen_position_description,
                     R.array.smallScreenPositions,
@@ -1351,7 +1351,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.SCREEN_GAP,
+                    editing.bind(IntSetting.SCREEN_GAP),
                     R.string.screen_gap,
                     R.string.screen_gap_description,
                     0,
@@ -1363,7 +1363,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    FloatSetting.LARGE_SCREEN_PROPORTION,
+                    editing.bind(FloatSetting.LARGE_SCREEN_PROPORTION),
                     R.string.large_screen_proportion,
                     R.string.large_screen_proportion_description,
                     1,
@@ -1375,7 +1375,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    FloatSetting.SECOND_SCREEN_OPACITY,
+                    editing.bind(FloatSetting.SECOND_SCREEN_OPACITY),
                     R.string.second_screen_opacity,
                     R.string.second_screen_opacity_description,
                     0,
@@ -1383,19 +1383,15 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
                     "%",
                     FloatSetting.SECOND_SCREEN_OPACITY.key,
                     FloatSetting.SECOND_SCREEN_OPACITY.defaultValue,
-                    isEnabled = IntSetting.SCREEN_LAYOUT.int == ScreenLayout.CUSTOM_LAYOUT.int
+                    isEnabled = editing.bind(IntSetting.SCREEN_LAYOUT).int == ScreenLayout.CUSTOM_LAYOUT.int
                 )
             )
             add(HeaderSetting(R.string.bg_color, R.string.bg_color_description))
             val bgRedSetting = object : AbstractIntSetting {
                 override var int: Int
-                    get() = (FloatSetting.BACKGROUND_RED.float * 255).toInt()
+                    get() = (editing.bind(FloatSetting.BACKGROUND_RED).float * 255).toInt()
                     set(value) {
-                        FloatSetting.BACKGROUND_RED.float = value.toFloat() / 255
-                        settings.saveSetting(
-                            FloatSetting.BACKGROUND_RED,
-                            SettingsFile.FILE_NAME_CONFIG
-                        )
+                        editing.bind(FloatSetting.BACKGROUND_RED).float = value.toFloat() / 255
                     }
                 override val key = null
                 override val section = null
@@ -1415,13 +1411,9 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             val bgGreenSetting = object : AbstractIntSetting {
                 override var int: Int
-                    get() = (FloatSetting.BACKGROUND_GREEN.float * 255).toInt()
+                    get() = (editing.bind(FloatSetting.BACKGROUND_GREEN).float * 255).toInt()
                     set(value) {
-                        FloatSetting.BACKGROUND_GREEN.float = value.toFloat() / 255
-                        settings.saveSetting(
-                            FloatSetting.BACKGROUND_GREEN,
-                            SettingsFile.FILE_NAME_CONFIG
-                        )
+                        editing.bind(FloatSetting.BACKGROUND_GREEN).float = value.toFloat() / 255
                     }
                 override val key = null
                 override val section = null
@@ -1441,13 +1433,9 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             val bgBlueSetting = object : AbstractIntSetting {
                 override var int: Int
-                    get() = (FloatSetting.BACKGROUND_BLUE.float * 255).toInt()
+                    get() = (editing.bind(FloatSetting.BACKGROUND_BLUE).float * 255).toInt()
                     set(value) {
-                        FloatSetting.BACKGROUND_BLUE.float = value.toFloat() / 255
-                        settings.saveSetting(
-                            FloatSetting.BACKGROUND_BLUE,
-                            SettingsFile.FILE_NAME_CONFIG
-                        )
+                        editing.bind(FloatSetting.BACKGROUND_BLUE).float = value.toFloat() / 255
                     }
                 override val key = null
                 override val section = null
@@ -1501,7 +1489,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
 
             add(
                 SwitchSetting(
-                    BooleanSetting.PERF_OVERLAY_ENABLE,
+                    editing.bind(BooleanSetting.PERF_OVERLAY_ENABLE),
                     R.string.performance_overlay_enable,
                     0,
                     BooleanSetting.PERF_OVERLAY_ENABLE.key,
@@ -1511,7 +1499,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
 
             add(
                 SwitchSetting(
-                    BooleanSetting.PERF_OVERLAY_BACKGROUND,
+                    editing.bind(BooleanSetting.PERF_OVERLAY_BACKGROUND),
                     R.string.performance_overlay_background,
                     R.string.performance_overlay_background_description,
                     BooleanSetting.PERF_OVERLAY_BACKGROUND.key,
@@ -1521,7 +1509,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
 
             add(
                 SingleChoiceSetting(
-                    IntSetting.PERFORMANCE_OVERLAY_POSITION,
+                    editing.bind(IntSetting.PERFORMANCE_OVERLAY_POSITION),
                     R.string.performance_overlay_position,
                     R.string.performance_overlay_position_description,
                     R.array.statsPosition,
@@ -1533,7 +1521,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
 
             add(
                 SwitchSetting(
-                    BooleanSetting.PERF_OVERLAY_SHOW_FPS,
+                    editing.bind(BooleanSetting.PERF_OVERLAY_SHOW_FPS),
                     R.string.performance_overlay_show_fps,
                     R.string.performance_overlay_show_fps_description,
                     BooleanSetting.PERF_OVERLAY_SHOW_FPS.key,
@@ -1543,7 +1531,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
 
             add(
                 SwitchSetting(
-                    BooleanSetting.PERF_OVERLAY_SHOW_FRAMETIME,
+                    editing.bind(BooleanSetting.PERF_OVERLAY_SHOW_FRAMETIME),
                     R.string.performance_overlay_show_frametime,
                     R.string.performance_overlay_show_frametime_description,
                     BooleanSetting.PERF_OVERLAY_SHOW_FRAMETIME.key,
@@ -1553,7 +1541,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
 
             add(
                 SwitchSetting(
-                    BooleanSetting.PERF_OVERLAY_SHOW_SPEED,
+                    editing.bind(BooleanSetting.PERF_OVERLAY_SHOW_SPEED),
                     R.string.performance_overlay_show_speed,
                     R.string.performance_overlay_show_speed_description,
                     BooleanSetting.PERF_OVERLAY_SHOW_SPEED.key,
@@ -1563,7 +1551,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
 
             add(
                 SwitchSetting(
-                    BooleanSetting.PERF_OVERLAY_SHOW_APP_RAM_USAGE,
+                    editing.bind(BooleanSetting.PERF_OVERLAY_SHOW_APP_RAM_USAGE),
                     R.string.performance_overlay_show_app_ram_usage,
                     R.string.performance_overlay_show_app_ram_usage_description,
                     BooleanSetting.PERF_OVERLAY_SHOW_APP_RAM_USAGE.key,
@@ -1573,7 +1561,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
 
             add(
                 SwitchSetting(
-                    BooleanSetting.PERF_OVERLAY_SHOW_AVAILABLE_RAM,
+                    editing.bind(BooleanSetting.PERF_OVERLAY_SHOW_AVAILABLE_RAM),
                     R.string.performance_overlay_show_available_ram,
                     R.string.performance_overlay_show_available_ram_description,
                     BooleanSetting.PERF_OVERLAY_SHOW_AVAILABLE_RAM.key,
@@ -1583,7 +1571,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
 
             add(
                 SwitchSetting(
-                    BooleanSetting.PERF_OVERLAY_SHOW_BATTERY_TEMP,
+                    editing.bind(BooleanSetting.PERF_OVERLAY_SHOW_BATTERY_TEMP),
                     R.string.performance_overlay_show_battery_temp,
                     R.string.performance_overlay_show_battery_temp_description,
                     BooleanSetting.PERF_OVERLAY_SHOW_BATTERY_TEMP.key,
@@ -1601,7 +1589,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.emulation_top_screen))
             add(
                 SliderSetting(
-                    IntSetting.LANDSCAPE_TOP_X,
+                    editing.bind(IntSetting.LANDSCAPE_TOP_X),
                     R.string.emulation_custom_layout_x,
                     0,
                     0,
@@ -1613,7 +1601,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.LANDSCAPE_TOP_Y,
+                    editing.bind(IntSetting.LANDSCAPE_TOP_Y),
                     R.string.emulation_custom_layout_y,
                     0,
                     0,
@@ -1625,7 +1613,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.LANDSCAPE_TOP_WIDTH,
+                    editing.bind(IntSetting.LANDSCAPE_TOP_WIDTH),
                     R.string.emulation_custom_layout_width,
                     0,
                     0,
@@ -1637,7 +1625,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.LANDSCAPE_TOP_HEIGHT,
+                    editing.bind(IntSetting.LANDSCAPE_TOP_HEIGHT),
                     R.string.emulation_custom_layout_height,
                     0,
                     0,
@@ -1650,7 +1638,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.emulation_bottom_screen))
             add(
                 SliderSetting(
-                    IntSetting.LANDSCAPE_BOTTOM_X,
+                    editing.bind(IntSetting.LANDSCAPE_BOTTOM_X),
                     R.string.emulation_custom_layout_x,
                     0,
                     0,
@@ -1662,7 +1650,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.LANDSCAPE_BOTTOM_Y,
+                    editing.bind(IntSetting.LANDSCAPE_BOTTOM_Y),
                     R.string.emulation_custom_layout_y,
                     0,
                     0,
@@ -1674,7 +1662,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.LANDSCAPE_BOTTOM_WIDTH,
+                    editing.bind(IntSetting.LANDSCAPE_BOTTOM_WIDTH),
                     R.string.emulation_custom_layout_width,
                     0,
                     0,
@@ -1686,7 +1674,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.LANDSCAPE_BOTTOM_HEIGHT,
+                    editing.bind(IntSetting.LANDSCAPE_BOTTOM_HEIGHT),
                     R.string.emulation_custom_layout_height,
                     0,
                     0,
@@ -1707,7 +1695,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.emulation_top_screen))
             add(
                 SliderSetting(
-                    IntSetting.PORTRAIT_TOP_X,
+                    editing.bind(IntSetting.PORTRAIT_TOP_X),
                     R.string.emulation_custom_layout_x,
                     0,
                     0,
@@ -1719,7 +1707,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.PORTRAIT_TOP_Y,
+                    editing.bind(IntSetting.PORTRAIT_TOP_Y),
                     R.string.emulation_custom_layout_y,
                     0,
                     0,
@@ -1731,7 +1719,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.PORTRAIT_TOP_WIDTH,
+                    editing.bind(IntSetting.PORTRAIT_TOP_WIDTH),
                     R.string.emulation_custom_layout_width,
                     0,
                     0,
@@ -1743,7 +1731,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.PORTRAIT_TOP_HEIGHT,
+                    editing.bind(IntSetting.PORTRAIT_TOP_HEIGHT),
                     R.string.emulation_custom_layout_height,
                     0,
                     0,
@@ -1756,7 +1744,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.emulation_bottom_screen))
             add(
                 SliderSetting(
-                    IntSetting.PORTRAIT_BOTTOM_X,
+                    editing.bind(IntSetting.PORTRAIT_BOTTOM_X),
                     R.string.emulation_custom_layout_x,
                     0,
                     0,
@@ -1768,7 +1756,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.PORTRAIT_BOTTOM_Y,
+                    editing.bind(IntSetting.PORTRAIT_BOTTOM_Y),
                     R.string.emulation_custom_layout_y,
                     0,
                     0,
@@ -1780,7 +1768,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.PORTRAIT_BOTTOM_WIDTH,
+                    editing.bind(IntSetting.PORTRAIT_BOTTOM_WIDTH),
                     R.string.emulation_custom_layout_width,
                     0,
                     0,
@@ -1792,7 +1780,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SliderSetting(
-                    IntSetting.PORTRAIT_BOTTOM_HEIGHT,
+                    editing.bind(IntSetting.PORTRAIT_BOTTOM_HEIGHT),
                     R.string.emulation_custom_layout_height,
                     0,
                     0,
@@ -1810,7 +1798,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
         sl.apply {
             add(
                 StringInputSetting(
-                    StringSetting.WEB_API_URL,
+                    editing.bind(StringSetting.WEB_API_URL),
                     R.string.web_api_url,
                     R.string.web_api_url_description,
                     StringSetting.WEB_API_URL.key,
@@ -1819,7 +1807,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 StringInputSetting(
-                    StringSetting.NETWORK_TOKEN,
+                    editing.bind(StringSetting.NETWORK_TOKEN),
                     R.string.network_token,
                     R.string.network_token_description,
                     StringSetting.NETWORK_TOKEN.key,
@@ -1834,7 +1822,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
         sl.apply {
             add(
                 SliderSetting(
-                    ScaledFloatSetting.AUDIO_VOLUME,
+                    editing.bind(ScaledFloatSetting.AUDIO_VOLUME),
                     R.string.audio_volume,
                     0,
                     0,
@@ -1846,7 +1834,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.ENABLE_AUDIO_STRETCHING,
+                    editing.bind(BooleanSetting.ENABLE_AUDIO_STRETCHING),
                     R.string.audio_stretch,
                     R.string.audio_stretch_description,
                     BooleanSetting.ENABLE_AUDIO_STRETCHING.key,
@@ -1855,7 +1843,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.ENABLE_REALTIME_AUDIO,
+                    editing.bind(BooleanSetting.ENABLE_REALTIME_AUDIO),
                     R.string.realtime_audio,
                     R.string.realtime_audio_description,
                     BooleanSetting.ENABLE_REALTIME_AUDIO.key,
@@ -1864,7 +1852,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.SIMULATE_HEADPHONES_PLUGGED,
+                    editing.bind(BooleanSetting.SIMULATE_HEADPHONES_PLUGGED),
                     R.string.simulate_headphones_plugged,
                     R.string.simulate_headphones_plugged_description,
                     BooleanSetting.SIMULATE_HEADPHONES_PLUGGED.key,
@@ -1873,7 +1861,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SingleChoiceSetting(
-                    IntSetting.AUDIO_INPUT_TYPE,
+                    editing.bind(IntSetting.AUDIO_INPUT_TYPE),
                     R.string.audio_input_type,
                     0,
                     R.array.audioInputTypeNames,
@@ -1911,7 +1899,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             add(HeaderSetting(R.string.debug_warning))
             add(
                 SliderSetting(
-                    IntSetting.CPU_CLOCK_SPEED,
+                    editing.bind(IntSetting.CPU_CLOCK_SPEED),
                     R.string.cpu_clock_speed,
                     0,
                     25,
@@ -1923,7 +1911,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.CPU_JIT,
+                    editing.bind(BooleanSetting.CPU_JIT),
                     R.string.cpu_jit,
                     R.string.cpu_jit_description,
                     BooleanSetting.CPU_JIT.key,
@@ -1932,7 +1920,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.HW_SHADER,
+                    editing.bind(BooleanSetting.HW_SHADER),
                     R.string.hw_shaders,
                     R.string.hw_shaders_description,
                     BooleanSetting.HW_SHADER.key,
@@ -1941,7 +1929,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.SHADER_JIT,
+                    editing.bind(BooleanSetting.SHADER_JIT),
                     R.string.shader_jit,
                     R.string.shader_jit_description,
                     BooleanSetting.SHADER_JIT.key,
@@ -1950,7 +1938,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.VSYNC,
+                    editing.bind(BooleanSetting.VSYNC),
                     R.string.vsync,
                     R.string.vsync_description,
                     BooleanSetting.VSYNC.key,
@@ -1959,7 +1947,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.SIMULATE_3DS_GPU_TIMINGS,
+                    editing.bind(BooleanSetting.SIMULATE_3DS_GPU_TIMINGS),
                     R.string.simulate_3ds_gpu_timings,
                     R.string.simulate_3ds_gpu_timings_description,
                     BooleanSetting.SIMULATE_3DS_GPU_TIMINGS.key,
@@ -1968,7 +1956,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.DEBUG_RENDERER,
+                    editing.bind(BooleanSetting.DEBUG_RENDERER),
                     R.string.renderer_debug,
                     R.string.renderer_debug_description,
                     BooleanSetting.DEBUG_RENDERER.key,
@@ -1977,7 +1965,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.INSTANT_DEBUG_LOG,
+                    editing.bind(BooleanSetting.INSTANT_DEBUG_LOG),
                     R.string.instant_debug_log,
                     R.string.instant_debug_log_description,
                     BooleanSetting.INSTANT_DEBUG_LOG.key,
@@ -1986,7 +1974,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.ENABLE_RPC_SERVER,
+                    editing.bind(BooleanSetting.ENABLE_RPC_SERVER),
                     R.string.enable_rpc_server,
                     R.string.enable_rpc_server_desc,
                     BooleanSetting.ENABLE_RPC_SERVER.key,
@@ -1995,7 +1983,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.TOGGLE_UNIQUE_DATA_CONSOLE_TYPE,
+                    editing.bind(BooleanSetting.TOGGLE_UNIQUE_DATA_CONSOLE_TYPE),
                     R.string.toggle_unique_data_console_type,
                     R.string.toggle_unique_data_console_type_desc,
                     BooleanSetting.TOGGLE_UNIQUE_DATA_CONSOLE_TYPE.key,
@@ -2004,7 +1992,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.DELAY_START_LLE_MODULES,
+                    editing.bind(BooleanSetting.DELAY_START_LLE_MODULES),
                     R.string.delay_start_lle_modules,
                     R.string.delay_start_lle_modules_description,
                     BooleanSetting.DELAY_START_LLE_MODULES.key,
@@ -2013,7 +2001,7 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
             )
             add(
                 SwitchSetting(
-                    BooleanSetting.DETERMINISTIC_ASYNC_OPERATIONS,
+                    editing.bind(BooleanSetting.DETERMINISTIC_ASYNC_OPERATIONS),
                     R.string.deterministic_async_operations,
                     R.string.deterministic_async_operations_description,
                     BooleanSetting.DETERMINISTIC_ASYNC_OPERATIONS.key,

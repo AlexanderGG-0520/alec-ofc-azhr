@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.ui.viewholder
 
@@ -8,8 +8,8 @@ import android.view.View
 import org.citra.citra_emu.databinding.ListItemSettingBinding
 import org.citra.citra_emu.features.settings.model.AbstractFloatSetting
 import org.citra.citra_emu.features.settings.model.AbstractIntSetting
-import org.citra.citra_emu.features.settings.model.FloatSetting
-import org.citra.citra_emu.features.settings.model.ScaledFloatSetting
+import org.citra.citra_emu.features.settings.model.PlainFloatSetting
+import org.citra.citra_emu.features.settings.model.ScaledFloatValueSetting
 import org.citra.citra_emu.features.settings.model.view.SettingsItem
 import org.citra.citra_emu.features.settings.model.view.SliderSetting
 import org.citra.citra_emu.features.settings.ui.SettingsAdapter
@@ -29,10 +29,10 @@ class SliderViewHolder(val binding: ListItemSettingBinding, adapter: SettingsAda
         }
         binding.textSettingValue.visibility = View.VISIBLE
         binding.textSettingValue.text = when (setting.setting) {
-            is ScaledFloatSetting ->
-                "${(setting.setting as ScaledFloatSetting).float.toInt()}${setting.units}"
+            is ScaledFloatValueSetting ->
+                "${(setting.setting as ScaledFloatValueSetting).float.toInt()}${setting.units}"
 
-            is FloatSetting -> "${(setting.setting as AbstractFloatSetting).float}${setting.units}"
+            is PlainFloatSetting -> "${(setting.setting as AbstractFloatSetting).float}${setting.units}"
 
             else -> "${(setting.setting as AbstractIntSetting).int}${setting.units}"
         }

@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.model
 
@@ -15,6 +15,25 @@ class Settings {
     private var gameId: String? = null
 
     var isLoaded = false
+    var editSession: GlobalSettingsEditSession? = null
+        private set
+    var editing: EditingSettings? = null
+        private set
+
+    /** Load a detached editor from disk without changing the active store. */
+    fun openGlobalEditor(view: SettingsActivityView): Boolean {
+        if (editSession != null) return true
+        val initial = SettingsFile.readGlobalValues(view) ?: return false
+        val session = GlobalSettingsEditSession(initial = initial)
+        editSession = session
+        editing = EditingSettings(session.values)
+        return true
+    }
+
+    fun discardEditor() {
+        editSession = null
+        editing = null
+    }
 
     /**
      * A HashMap<String></String>, SettingSection> that constructs a new SettingSection instead of returning null

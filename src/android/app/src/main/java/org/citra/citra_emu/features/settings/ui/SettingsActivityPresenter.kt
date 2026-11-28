@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.ui
 
@@ -10,6 +10,8 @@ import android.text.TextUtils
 import androidx.documentfile.provider.DocumentFile
 import org.citra.citra_emu.CitraApplication
 import org.citra.citra_emu.NativeLibrary
+import org.citra.citra_emu.R
+import org.citra.citra_emu.features.settings.utils.SettingsFile
 import org.citra.citra_emu.features.settings.model.BooleanSetting
 import org.citra.citra_emu.features.settings.model.Settings
 import org.citra.citra_emu.utils.DirectoryInitialization
@@ -47,13 +49,8 @@ class SettingsActivityPresenter(private val activityView: SettingsActivityView) 
     }
 
     private fun loadSettingsUI() {
-        if (!settings.isLoaded) {
-            if (!TextUtils.isEmpty(gameId)) {
-                settings.loadSettings(gameId, activityView)
-            } else {
-                settings.loadSettings(activityView)
-            }
-        }
+        if (!TextUtils.isEmpty(gameId)) return
+        if (!settings.openGlobalEditor(activityView)) return
         activityView.showSettingsFragment(menuTag, false, gameId)
         activityView.onSettingsFileLoaded()
     }
@@ -96,15 +93,23 @@ class SettingsActivityPresenter(private val activityView: SettingsActivityView) 
     }
 
     fun onStop(finishing: Boolean) {
-        if (finishing && shouldSave) {
-            Log.debug("[SettingsActivity] Settings activity stopping. Saving settings to INI...")
-            settings.saveSettings(activityView)
+        if (!finishing || !TextUtils.isEmpty(gameId)) return
+        val session = settings.editSession
+        val changes = session?.pendingWrites().orEmpty()
+        if (session != null && (shouldSave || changes.isNotEmpty())) {
+            Log.debug("[SettingsActivity] Saving changed settings to INI...")
+            if (!SettingsFile.saveGlobalEdits(changes, activityView)) return
+            session.commit()
+            activityView.showToastMessage(
+                CitraApplication.appContext.getString(R.string.ini_saved), false
+            )
             // added to ensure that layout changes take effect as soon as settings window closes
             NativeLibrary.reloadSettings()
             NativeLibrary.updateFramebuffer(NativeLibrary.isPortraitMode())
             updateAndroidImageVisibility()
             TurboHelper.reloadTurbo(false) // TODO: Can this go somewhere else? -OS
         }
+        settings.discardEditor()
         NativeLibrary.reloadSettings()
     }
 
@@ -114,6 +119,7 @@ class SettingsActivityPresenter(private val activityView: SettingsActivityView) 
 
     fun onSettingsReset() {
         shouldSave = false
+        settings.discardEditor()
     }
 
     fun saveState(outState: Bundle) {

@@ -10,7 +10,7 @@ enum class FloatSetting(
     override val key: String,
     override val section: String,
     override val defaultValue: Float
-) : AbstractFloatSetting {
+) : PlainFloatSetting {
     LARGE_SCREEN_PROPORTION(SettingKeys.large_screen_proportion(), Settings.SECTION_LAYOUT, 2.25f),
     SECOND_SCREEN_OPACITY(
         SettingKeys.custom_second_layer_opacity(),

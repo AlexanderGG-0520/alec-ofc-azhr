@@ -1,12 +1,12 @@
 // Copyright 2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.model.view
 import androidx.annotation.StringRes
 import org.citra.citra_emu.R
 import org.citra.citra_emu.features.settings.model.AbstractSetting
-import org.citra.citra_emu.features.settings.model.IntListSetting
+import org.citra.citra_emu.features.settings.model.AbstractListSetting
 class MultiChoiceSetting(
     setting: AbstractSetting?,
     titleId: Int,
@@ -27,7 +27,7 @@ class MultiChoiceSetting(
                 return defaultValue!!
             }
             try {
-                val setting = setting as IntListSetting
+                val setting = setting as AbstractListSetting<Int>
                 return setting.list
             } catch (_: ClassCastException) {
             }
@@ -41,8 +41,8 @@ class MultiChoiceSetting(
      * @param selection New value of the int.
      * @return the existing setting with the new value applied.
      */
-    fun setSelectedValue(selection: List<Int>): IntListSetting {
-        val intSetting = setting as IntListSetting
+    fun setSelectedValue(selection: List<Int>): AbstractListSetting<Int> {
+        val intSetting = setting as AbstractListSetting<Int>
         intSetting.list = selection
         return intSetting
     }
