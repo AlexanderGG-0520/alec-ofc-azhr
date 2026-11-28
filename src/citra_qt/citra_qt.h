@@ -299,9 +299,6 @@ private slots:
     void OnDecompressFile();
     void OnCreateBundle();
     void OnExtractBundle();
-    void RunBundleOperation(bool creating, const QString& description,
-                            std::function<bool(const std::function<bool(u64, u64)>&)> operation);
-    bool bundle_operation_running = false;
 #ifdef _WIN32
     void OnOpenFFmpeg();
 #endif
@@ -328,6 +325,10 @@ private slots:
 #endif
 
 private:
+    void RunBundleOperation(bool creating, const QString& description,
+                            std::function<bool(const std::function<bool(u64, u64)>&)> operation);
+    bool bundle_operation_running = false;
+
     Q_INVOKABLE void OnMoviePlaybackCompleted();
     void UpdateStatusBar();
     void UpdateBootHomeMenuState();
