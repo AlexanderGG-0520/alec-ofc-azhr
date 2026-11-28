@@ -12,6 +12,7 @@ add_executable(tests
     core/core_timing.cpp
     core/file_sys/path_parser.cpp
     core/file_sys/certificate.cpp
+    core/file_sys/bundle_cia.cpp
     core/file_sys/ywb_save_date.cpp
     core/file_sys/plugin_3gx.cpp
     core/file_sys/level256_signature.cpp
