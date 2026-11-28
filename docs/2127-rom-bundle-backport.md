@@ -72,3 +72,27 @@ guest until those checks are in place. Stage 2 still rejects dependency bundles.
 Synthetic policy/catalog tests added; full build, valid real archives, malformed
 registration rollback, lifecycle/serialization and access-control tests pending.
 AI-assisted implementation.
+
+
+## Stage 3c-1 — verified update overlay during boot
+
+Allow CIA/ZCIA names during main-ROM identification, but refuse dependency
+bundles during AppLoader_NCCH::Load unless the catalog contains exactly one
+matching update and content index zero. Existing installed update precedence is
+retained. If the installed update cannot load, use the bundled content only
+after verifying a non-personal ticket, TMD signatures and content record
+hashes, ticket rights for index zero, and a streaming SHA-256 of the actual
+content. The raw NCCH program ID and executable/exheader must be valid and
+boot-time hardware capabilities must match the base application. Fail closed
+instead of silently booting without the requested update. The existing
+SelfNCCH/RomFS overlay consumes the selected update.
+
+This intentionally excludes DLC, guest AM title/ticket listing, guest FS
+content lookup and entitlement integration, installed content modification, and
+preboot update dumping. Identification of a dependency bundle is not proof
+it can boot. Strict signature/hash requirements may reject decrypted/repacked
+CIAs whose original signed data was changed; no verification bypass is added.
+The loader borrows the host file; it does not defend against concurrent host
+file replacement or serialize a catalog. Real signed fixtures, actual boot,
+kernel capability mismatch, installed precedence, archive lifetime/save-state,
+and full build/test validation remain pending. AI-assisted implementation.
