@@ -66,12 +66,12 @@ FileType GuessFromExtension(const std::string& extension_) {
     return FileType::Unknown;
 }
 
-const char* GetFileTypeString(FileType type, bool is_compressed) {
+const char* GetFileTypeString(FileType type, bool is_compressed, bool is_bundle) {
     switch (type) {
     case FileType::CCI:
-        return is_compressed ? "NCSD (Z)" : "NCSD";
+        return is_bundle ? "NCSD (Bundle)" : (is_compressed ? "NCSD (Z)" : "NCSD");
     case FileType::CXI:
-        return is_compressed ? "NCCH (Z)" : "NCCH";
+        return is_bundle ? "NCCH (Bundle)" : (is_compressed ? "NCCH (Z)" : "NCCH");
     case FileType::CIA:
         return is_compressed ? "CIA (Z)" : "CIA";
     case FileType::ELF:
@@ -185,7 +185,13 @@ std::unique_ptr<AppLoader> GetLoader(const std::string& filename) {
     LOG_DEBUG(Loader, "Loading file {} as {}...", filename, GetFileTypeString(type));
 
     auto& system = Core::System::GetInstance();
-    return GetFileLoader(system, std::move(file), type, filename_filename, filename);
+    auto loader = GetFileLoader(system, std::move(file), type, filename_filename, filename);
+    if ((extension == ".bcci" || extension == ".bcxi") &&
+        (!loader || !loader->IsFileBundle())) {
+        LOG_ERROR(Loader, "Expected a TAR-backed ROM bundle: {}", filename);
+        return nullptr;
+    }
+    return loader;
 }
 
 std::optional<std::pair<Loader::AppLoader::CompressFileInfo, size_t>> GetCompressFileInfo(
@@ -195,6 +201,10 @@ std::optional<std::pair<Loader::AppLoader::CompressFileInfo, size_t>> GetCompres
     size_t frame_size{};
     auto loader = Loader::GetLoader(filepath);
     if (loader) {
+        if (loader->IsFileBundle()) {
+            LOG_ERROR(Frontend, "Whole-file compression/decompression is not supported for ROM bundles");
+            return std::nullopt;
+        }
         compress_info = loader->GetCompressFileInfo();
         frame_size = FileUtil::Z3DSWriteIOFile::DEFAULT_FRAME_SIZE;
     } else {
