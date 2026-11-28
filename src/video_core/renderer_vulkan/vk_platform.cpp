@@ -2,18 +2,6 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
-// Include the vulkan platform specific header
-#if defined(ANDROID)
-#define VK_USE_PLATFORM_ANDROID_KHR
-#elif defined(WIN32)
-#define VK_USE_PLATFORM_WIN32_KHR
-#elif defined(__APPLE__)
-#define VK_USE_PLATFORM_METAL_EXT
-#else
-#define VK_USE_PLATFORM_WAYLAND_KHR
-#define VK_USE_PLATFORM_XLIB_KHR
-#endif
-
 #include <memory>
 #include <vector>
 #include <boost/container/static_vector.hpp>
@@ -25,9 +13,41 @@
 #include "core/frontend/emu_window.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
+// Include native C surface declarations only after Vulkan-Hpp has been parsed.
+// Defining VK_USE_PLATFORM_* here would change Vulkan-Hpp types in this TU.
+#if defined(ANDROID)
+#include <vulkan/vulkan_android.h>
+#elif defined(WIN32)
+#include <windows.h>
+#include <vulkan/vulkan_win32.h>
+#elif defined(__APPLE__)
+#include <vulkan/vulkan_metal.h>
+#else
+#include <X11/Xlib.h>
+#include <vulkan/vulkan_xlib.h>
+#include <vulkan/vulkan_wayland.h>
+#endif
+
 namespace Vulkan {
 
 namespace {
+template <typename Function, typename CreateInfo>
+vk::Result CreateNativeSurface(vk::Instance instance, const char* name,
+                              const CreateInfo& info, vk::SurfaceKHR& surface) {
+    const auto create = reinterpret_cast<Function>(
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr(static_cast<VkInstance>(instance),
+                                                          name));
+    if (!create) {
+        return vk::Result::eErrorExtensionNotPresent;
+    }
+    VkSurfaceKHR native_surface = VK_NULL_HANDLE;
+    const auto result = create(static_cast<VkInstance>(instance), &info, nullptr, &native_surface);
+    if (result == VK_SUCCESS) {
+        surface = vk::SurfaceKHR{native_surface};
+    }
+    return static_cast<vk::Result>(result);
+}
+
 static VKAPI_ATTR VkBool32 VKAPI_CALL DebugUtilsCallback(
     vk::DebugUtilsMessageSeverityFlagBitsEXT severity, vk::DebugUtilsMessageTypeFlagsEXT type,
     const vk::DebugUtilsMessengerCallbackDataEXT* callback_data, void* user_data) {
@@ -130,66 +150,81 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::EmuWindow& e
     vk::SurfaceKHR surface{};
     vk::Result res;
 
-#if defined(VK_USE_PLATFORM_WIN32_KHR)
+#if defined(WIN32)
     if (window_info.type == Frontend::WindowSystemType::Windows) {
-        const vk::Win32SurfaceCreateInfoKHR win32_ci = {
+        const VkWin32SurfaceCreateInfoKHR win32_ci = {
+            .sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
+            .pNext = nullptr,
+            .flags = 0,
             .hinstance = nullptr,
             .hwnd = static_cast<HWND>(window_info.render_surface),
         };
 
-        if ((res = instance.createWin32SurfaceKHR(&win32_ci, nullptr, &surface)) !=
-            vk::Result::eSuccess) {
+        if ((res = CreateNativeSurface<PFN_vkCreateWin32SurfaceKHR>(
+                 instance, "vkCreateWin32SurfaceKHR", win32_ci, surface)) != vk::Result::eSuccess) {
             LOG_CRITICAL(Render_Vulkan, "Failed to initialize Win32 surface: {}",
                          vk::to_string(res));
             UNREACHABLE();
         }
     }
-#elif defined(VK_USE_PLATFORM_XLIB_KHR) || defined(VK_USE_PLATFORM_WAYLAND_KHR)
+#elif !defined(__APPLE__) && !defined(ANDROID)
     if (window_info.type == Frontend::WindowSystemType::X11) {
-        const vk::XlibSurfaceCreateInfoKHR xlib_ci = {
+        const VkXlibSurfaceCreateInfoKHR xlib_ci = {
+            .sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR,
+            .pNext = nullptr,
+            .flags = 0,
             .dpy = static_cast<Display*>(window_info.display_connection),
             .window = reinterpret_cast<Window>(window_info.render_surface),
         };
 
-        if ((res = instance.createXlibSurfaceKHR(&xlib_ci, nullptr, &surface)) !=
-            vk::Result::eSuccess) {
+        if ((res = CreateNativeSurface<PFN_vkCreateXlibSurfaceKHR>(
+                 instance, "vkCreateXlibSurfaceKHR", xlib_ci, surface)) != vk::Result::eSuccess) {
             LOG_ERROR(Render_Vulkan, "Failed to initialize Xlib surface: {}", vk::to_string(res));
             UNREACHABLE();
         }
     } else if (window_info.type == Frontend::WindowSystemType::Wayland) {
-        const vk::WaylandSurfaceCreateInfoKHR wayland_ci = {
+        const VkWaylandSurfaceCreateInfoKHR wayland_ci = {
+            .sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
+            .pNext = nullptr,
+            .flags = 0,
             .display = static_cast<wl_display*>(window_info.display_connection),
             .surface = static_cast<wl_surface*>(window_info.render_surface),
         };
 
-        if ((res = instance.createWaylandSurfaceKHR(&wayland_ci, nullptr, &surface)) !=
-            vk::Result::eSuccess) {
+        if ((res = CreateNativeSurface<PFN_vkCreateWaylandSurfaceKHR>(
+                 instance, "vkCreateWaylandSurfaceKHR", wayland_ci, surface)) != vk::Result::eSuccess) {
             LOG_ERROR(Render_Vulkan, "Failed to initialize Wayland surface: {}",
                       vk::to_string(res));
             UNREACHABLE();
         }
     }
-#elif defined(VK_USE_PLATFORM_METAL_EXT)
+#elif defined(__APPLE__)
     if (window_info.type == Frontend::WindowSystemType::MacOS) {
-        const vk::MetalSurfaceCreateInfoEXT macos_ci = {
+        const VkMetalSurfaceCreateInfoEXT macos_ci = {
+            .sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT,
+            .pNext = nullptr,
+            .flags = 0,
             .pLayer = static_cast<const CAMetalLayer*>(window_info.render_surface),
         };
 
-        if ((res = instance.createMetalSurfaceEXT(&macos_ci, nullptr, &surface)) !=
-            vk::Result::eSuccess) {
+        if ((res = CreateNativeSurface<PFN_vkCreateMetalSurfaceEXT>(
+                 instance, "vkCreateMetalSurfaceEXT", macos_ci, surface)) != vk::Result::eSuccess) {
             LOG_CRITICAL(Render_Vulkan, "Failed to initialize MacOS surface: {}",
                          vk::to_string(res));
             UNREACHABLE();
         }
     }
-#elif defined(VK_USE_PLATFORM_ANDROID_KHR)
+#elif defined(ANDROID)
     if (window_info.type == Frontend::WindowSystemType::Android) {
-        vk::AndroidSurfaceCreateInfoKHR android_ci = {
+        const VkAndroidSurfaceCreateInfoKHR android_ci = {
+            .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
+            .pNext = nullptr,
+            .flags = 0,
             .window = reinterpret_cast<ANativeWindow*>(window_info.render_surface),
         };
 
-        if ((res = instance.createAndroidSurfaceKHR(&android_ci, nullptr, &surface)) !=
-            vk::Result::eSuccess) {
+        if ((res = CreateNativeSurface<PFN_vkCreateAndroidSurfaceKHR>(
+                 instance, "vkCreateAndroidSurfaceKHR", android_ci, surface)) != vk::Result::eSuccess) {
             LOG_CRITICAL(Render_Vulkan, "Failed to initialize Android surface: {}",
                          vk::to_string(res));
             UNREACHABLE();
@@ -226,22 +261,22 @@ std::vector<const char*> GetInstanceExtensions(Frontend::WindowSystemType window
     switch (window_type) {
     case Frontend::WindowSystemType::Headless:
         break;
-#if defined(VK_USE_PLATFORM_WIN32_KHR)
+#if defined(WIN32)
     case Frontend::WindowSystemType::Windows:
         extensions.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
         break;
-#elif defined(VK_USE_PLATFORM_XLIB_KHR) || defined(VK_USE_PLATFORM_WAYLAND_KHR)
+#elif !defined(__APPLE__) && !defined(ANDROID)
     case Frontend::WindowSystemType::X11:
         extensions.push_back(VK_KHR_XLIB_SURFACE_EXTENSION_NAME);
         break;
     case Frontend::WindowSystemType::Wayland:
         extensions.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
         break;
-#elif defined(VK_USE_PLATFORM_METAL_EXT)
+#elif defined(__APPLE__)
     case Frontend::WindowSystemType::MacOS:
         extensions.push_back(VK_EXT_METAL_SURFACE_EXTENSION_NAME);
         break;
-#elif defined(VK_USE_PLATFORM_ANDROID_KHR)
+#elif defined(ANDROID)
     case Frontend::WindowSystemType::Android:
         extensions.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
         break;

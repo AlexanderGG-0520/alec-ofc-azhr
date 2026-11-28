@@ -69,15 +69,23 @@ private:
     }
 
     void SendReply(boost::asio::ip::udp::endpoint endpoint, Packet& reply_packet) {
-        std::vector<u8> reply_buffer(MIN_PACKET_SIZE + reply_packet.GetPacketDataSize());
-        auto reply_header = reply_packet.GetHeader();
+        const auto data_size = reply_packet.GetPacketDataSize();
+        const auto payload = reply_packet.GetPacketData();
+        if (!IsValidReplyDataSize(data_size)) {
+            LOG_ERROR(RPC_Server, "Refusing oversized RPC reply: {}", data_size);
+            return;
+        }
 
-        std::memcpy(reply_buffer.data(), &reply_header, sizeof(reply_header));
-        std::memcpy(reply_buffer.data() + (4 * sizeof(u32)), reply_packet.GetPacketData().data(),
-                    reply_packet.GetPacketDataSize());
+        // A synchronous scatter/gather send preserves the single datagram wire format
+        // without allocating or adding an unchecked u32 length to the header size.
+        const auto& reply_header = reply_packet.GetHeader();
+        const std::array<boost::asio::const_buffer, 2> reply_buffers{
+            boost::asio::buffer(&reply_header, sizeof(reply_header)),
+            boost::asio::buffer(payload.data(), data_size),
+        };
 
         boost::system::error_code error;
-        socket.send_to(boost::asio::buffer(reply_buffer), endpoint, 0, error);
+        socket.send_to(reply_buffers, endpoint, 0, error);
 
         if (error) {
             LOG_WARNING(RPC_Server, "Failed to send reply: {}", error.message());
