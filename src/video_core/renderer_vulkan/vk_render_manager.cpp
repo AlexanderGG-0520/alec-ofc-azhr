@@ -371,7 +371,7 @@ vk::UniqueRenderPass RenderManager::CreateRenderPassMSAA(
         .pDependencies = nullptr,
     };
 
-    return instance.GetDevice().createRenderPass2Unique(renderpass_info);
+    return instance.GetDevice().createRenderPass2KHRUnique(renderpass_info);
 }
 
 } // namespace Vulkan
