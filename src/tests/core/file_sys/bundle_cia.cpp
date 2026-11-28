@@ -4,7 +4,9 @@
 
 #include <limits>
 #include <catch2/catch_test_macros.hpp>
+#include "common/file_util.h"
 #include "core/file_sys/cia_container.h"
+#include "core/loader/loader.h"
 
 using namespace FileSys;
 
