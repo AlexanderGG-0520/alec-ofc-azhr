@@ -1,7 +1,8 @@
-// Copyright 2023-2025 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <fmt/core.h>
 
@@ -137,4 +138,55 @@ TEST_CASE("DSP LLE vs HLE", "[audio_core][hle]") {
 
         REQUIRE(hle_read_buffer == lle_read_buffer);
     }
+}
+
+TEST_CASE("HLE DSP sleep delays the pipe reply and receive-ready interrupt", "[audio_core][hle]") {
+    Core::System system;
+    Memory::MemorySystem memory{system};
+    Core::Timing timing(1, 100);
+    AudioCore::DspHle dsp(system, memory, timing);
+    using Service::DSP::InterruptType;
+    using AudioCore::DspPipe;
+    unsigned pipe_interrupts = 0;
+    unsigned zero_interrupts = 0;
+    dsp.SetInterruptHandler([&](InterruptType type, DspPipe pipe) {
+        if (type == InterruptType::Pipe && pipe == DspPipe::Audio) {
+            ++pipe_interrupts;
+        } else if (type == InterruptType::Zero) {
+            ++zero_interrupts;
+        }
+    });
+
+    dsp.PipeWrite(DspPipe::Audio, std::array<u8, 4>{0, 0, 0, 0});
+    dsp.PipeRead(DspPipe::Audio, dsp.GetPipeReadableSize(DspPipe::Audio));
+    pipe_interrupts = 0;
+    dsp.PipeWrite(DspPipe::Audio, std::array<u8, 4>{3, 0, 0, 0});
+    REQUIRE_FALSE(dsp.RecvDataIsReady(0));
+    REQUIRE(dsp.RecvData(0) == 1);
+    REQUIRE(dsp.GetPipeReadableSize(DspPipe::Audio) == 0);
+    REQUIRE(pipe_interrupts == 0);
+
+    auto* timer = timing.GetTimer(0);
+    auto advance = [&] {
+        timer->SetNextSlice();
+        timer->AddTicks(timer->GetDowncount());
+        timer->Advance();
+    };
+    for (int i = 0; i < 10000 && pipe_interrupts == 0; ++i) {
+        advance();
+    }
+    REQUIRE(pipe_interrupts == 1);
+    REQUIRE(dsp.GetPipeReadableSize(DspPipe::Audio) >= 32);
+    REQUIRE_FALSE(dsp.RecvDataIsReady(0));
+    REQUIRE(zero_interrupts == 0);
+    for (int i = 0; i < 10000 && !dsp.RecvDataIsReady(0); ++i) {
+        advance();
+    }
+    REQUIRE(dsp.RecvDataIsReady(0));
+    REQUIRE(zero_interrupts == 1);
+    REQUIRE(dsp.RecvData(0) == 1);
+
+    dsp.PipeWrite(DspPipe::Audio, std::array<u8, 4>{2, 0, 0, 0});
+    REQUIRE(dsp.RecvDataIsReady(0));
+    REQUIRE(dsp.RecvData(0) == 0);
 }
