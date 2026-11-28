@@ -11,18 +11,24 @@ Maintained by [AlexanderGG](https://github.com/AlexanderGG-0520). Based in part 
 >
 > 使用・アップデートの前に**セーブデータ、NAND、SDMC、ユーザーデータ**をバックアップしてください。
 
-[**Releases（ダウンロード）**](https://github.com/AlexanderGG-0520/azahar/releases) · [**v0.4.4 リリースノート**](https://github.com/AlexanderGG-0520/azahar/releases/tag/yw-v0.4.4) · [**開発ブランチ**](https://github.com/AlexanderGG-0520/azahar/tree/integration/yw) · [**English**](#english)
+[**Releases（ダウンロード）**](https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases) · [**v0.5.0 リリースノート**](docs/releases/yw-v0.5.0.md) · [**v0.4.4 リリースノート**](https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases/tag/yw-v0.4.4) · [**開発ブランチ**](https://github.com/AlexanderGG-0520/alec-ofc-azhr/tree/integration/yw) · [**English**](#english)
 
 ## ブランチとリリース
 
 | 参照先 | 役割 |
 | --- | --- |
-| [`master`](https://github.com/AlexanderGG-0520/azahar/tree/master) | デフォルトブランチ。**最新の独自機能は未統合**。READMEはフォーク全体の案内を兼ねています。 |
-| [`integration/yw`](https://github.com/AlexanderGG-0520/azahar/tree/integration/yw) | **現在の主要開発ブランチ**。リリース前の実験的な修正を含む場合があります。 |
-| [Releases / `yw-vX.Y.Z` タグ](https://github.com/AlexanderGG-0520/azahar/releases) | 各版の固定ソース・配布物・変更履歴。 |
-| [`yw2-120fps-v1-beta`](https://github.com/AlexanderGG-0520/azahar/tree/yw2-120fps-v1-beta) | 別系統の120 FPS実験。操作への副作用があり、常用非推奨。 |
+| [`master`](https://github.com/AlexanderGG-0520/alec-ofc-azhr/tree/master) | デフォルトブランチ。**最新の独自機能は未統合**。READMEはフォーク全体の案内を兼ねています。 |
+| [`integration/yw`](https://github.com/AlexanderGG-0520/alec-ofc-azhr/tree/integration/yw) | **現在の主要開発ブランチ**。リリース前の実験的な修正を含む場合があります。 |
+| [Releases / `yw-vX.Y.Z` タグ](https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases) | 各版の固定ソース・配布物・変更履歴。 |
+| [`yw2-120fps-v1-beta`](https://github.com/AlexanderGG-0520/alec-ofc-azhr/tree/yw2-120fps-v1-beta) | 別系統の120 FPS実験。操作への副作用があり、常用非推奨。 |
 
-**2026年10月30日時点**で確認した最新の公開プレリリースは **[yw-v0.4.4](https://github.com/AlexanderGG-0520/azahar/releases/tag/yw-v0.4.4)**（10月29日公開）です。新しい版が出ている場合は[Releases一覧](https://github.com/AlexanderGG-0520/azahar/releases)を優先してください。**`master`、`integration/yw`、リリースタグは異なるコードの状態**を示します。
+**2026年10月30日時点**で確認した最新の公開プレリリースは **[yw-v0.4.4](https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases/tag/yw-v0.4.4)**（10月29日公開）です。新しい版が出ている場合は[Releases一覧](https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases)を優先してください。**`master`、`integration/yw`、リリースタグは異なるコードの状態**を示します。
+
+## v0.5.0 プレリリース
+
+Azahar 2127 / 2127.0.1 から3GX v3、ROM Bundle、FastInterp、実験的MSAA、LLEサービスのセーブステートとローカルRPCなどを選択的に取り込みました。公式版の完全な移植ではありません。
+
+Linux ReleaseビルドとCTest（241件成功・5件スキップ・失敗0件）はPR #46のコミットで確認済みですが、本版のゲーム実動作は未検証です。公開・配布物の状況は[Releases](https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases)、詳細は[リリースノート](docs/releases/yw-v0.5.0.md)を参照してください。不具合は[Issues](https://github.com/AlexanderGG-0520/alec-ofc-azhr/issues)へ。以前のバージョンの動作確認結果は本版での再検証を意味しません。
 
 ## 機能・検証状況
 
@@ -44,21 +50,21 @@ Maintained by [AlexanderGG](https://github.com/AlexanderGG-0520). Based in part 
 
 ## ダウンロード・インストール
 
-[GitHub Releases](https://github.com/AlexanderGG-0520/azahar/releases)から対象版を選んでください。以下は**v0.4.4に実際に添付されたアセット**です。
+[GitHub Releases](https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases)から対象版を選んでください。以下は**v0.4.4に実際に添付されたアセット**です。
 
 | OS | ファイル | 補足 |
 | --- | --- | --- |
 | Windows | `azahar-yw-v0.4.4-windows-msys2-installer.exe` / `azahar-yw-v0.4.4-windows-msys2.zip` | インストーラー／ポータブルZIP（展開後`azahar.exe`を起動） |
 | macOS | `azahar-yw-v0.4.4-macos-universal.zip` | Universal版。実ゲーム動作の確認とは別 |
 | Android | `azahar-yw-v0.4.4-android-arm64.apk` | 署名付きVanilla APK。実機でのLevel256等は未検証 |
-| Linux | [ソース](https://github.com/AlexanderGG-0520/azahar/tree/integration/yw) / [Arch向けPKGBUILD](https://github.com/AlexanderGG-0520/azahar/tree/integration/yw/packaging/aur) | v0.4.4 Releaseにビルド済みLinuxバイナリなし |
+| Linux | [ソース](https://github.com/AlexanderGG-0520/alec-ofc-azhr/tree/integration/yw) / [Arch向けPKGBUILD](https://github.com/AlexanderGG-0520/alec-ofc-azhr/tree/integration/yw/packaging/aur) | v0.4.4 Releaseにビルド済みLinuxバイナリなし |
 | 共通 | `SHA256SUMS.txt` | Releaseのファイル整合性を確認 |
 
 ### Android / Obtainium
 
 AndroidアプリIDは `io.github.alexandergg0520.azaharyw`。公式Azaharとは別アプリです。Google PlayではなくGitHub Releasesで配布しています。
 
-1. [Obtainium](https://github.com/ImranR98/Obtainium/releases)に `https://github.com/AlexanderGG-0520/azahar` をGitHubソースとして追加。
+1. [Obtainium](https://github.com/ImranR98/Obtainium/releases)に `https://github.com/AlexanderGG-0520/alec-ofc-azhr` をGitHubソースとして追加。
 2. **Include prereleases** を有効化。
 3. APKフィルターに `^azahar-yw-v[0-9]+\.[0-9]+\.[0-9]+-android-arm64\.apk$` を設定。
 4. 対象APKをインストールして更新を管理。
@@ -76,7 +82,7 @@ AndroidアプリIDは `io.github.alexandergg0520.azaharyw`。公式Azaharとは�
 ### Linux（開発ソースからビルド）
 
 ~~~sh
-git clone --recursive https://github.com/AlexanderGG-0520/azahar.git
+git clone --recursive https://github.com/AlexanderGG-0520/alec-ofc-azhr.git
 cd azahar
 git switch integration/yw
 git submodule sync --recursive
@@ -115,9 +121,13 @@ Azaharの通常のビルド依存関係（CMake・Ninja・Qt 6開発パッケー
 
 **Azahar YW Compatibility Fork** is an **unofficial, independent** [Azahar](https://github.com/azahar-emu/azahar) fork maintained by [AlexanderGG](https://github.com/AlexanderGG-0520), based in part on [utosa123's YW2 local-play work](https://github.com/utosa123/azahar). It focuses on *Yo-kai Watch 2* multiplayer, experimental StreetPass, camera and HOME Menu compatibility, plus selected *Yo-kai Watch Blasters* / Level256 work.
 
-**Branches:** [`master`](https://github.com/AlexanderGG-0520/azahar/tree/master) is the default **legacy-code branch**, while **[`integration/yw`](https://github.com/AlexanderGG-0520/azahar/tree/integration/yw)** is the main development branch. Do not assume features described above exist on `master`. Release tags contain separate, fixed snapshots.
+**Branches:** [`master`](https://github.com/AlexanderGG-0520/alec-ofc-azhr/tree/master) is the default **legacy-code branch**, while **[`integration/yw`](https://github.com/AlexanderGG-0520/alec-ofc-azhr/tree/integration/yw)** is the main development branch. Do not assume features described above exist on `master`. Release tags contain separate, fixed snapshots.
 
-**Downloads:** Check [Releases](https://github.com/AlexanderGG-0520/azahar/releases). On **October 30, 2026** the most recent published prerelease was [yw-v0.4.4](https://github.com/AlexanderGG-0520/azahar/releases/tag/yw-v0.4.4): Windows MSYS2 installer and portable ZIP, macOS Universal ZIP, signed Android arm64 APK, and `SHA256SUMS.txt`. There is no prebuilt Linux binary attached to this release.
+**Downloads:** Check [Releases](https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases). On **October 30, 2026** the most recent published prerelease was [yw-v0.4.4](https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases/tag/yw-v0.4.4): Windows MSYS2 installer and portable ZIP, macOS Universal ZIP, signed Android arm64 APK, and `SHA256SUMS.txt`. There is no prebuilt Linux binary attached to this release.
+
+### v0.5.0 prerelease
+
+Selected Azahar 2127 / 2127.0.1 backports include 3GX v3, ROM Bundles, optional FastInterp, experimental MSAA, LLE service savestates and local RPC. Linux Release and CTest passed on PR #46 (241 passed, 5 skipped, 0 failed); game-level testing for this version has not been performed. See the [release notes](docs/releases/yw-v0.5.0.md) and [Issues](https://github.com/AlexanderGG-0520/alec-ofc-azhr/issues). Prior runtime results are historical, not new validation.
 
 ### Feature status
 
@@ -131,8 +141,8 @@ Azaharの通常のビルド依存関係（CMake・Ninja・Qt 6開発パッケー
 
 ### Installation notes
 
-- **Android / Obtainium:** Add `https://github.com/AlexanderGG-0520/azahar` as a GitHub source and enable prereleases. APK regex: `^azahar-yw-v[0-9]+\.[0-9]+\.[0-9]+-android-arm64\.apk$`. Android package ID: `io.github.alexandergg0520.azaharyw`. Keep release signing keys consistent; back up data before uninstalling a debug build. Android Level256 behavior is not verified on-device.
-- **Arch / CachyOS:** An `azahar-yw-git` [PKGBUILD is provided](https://github.com/AlexanderGG-0520/azahar/tree/integration/yw/packaging/aur), but that does **not** establish its publication on the AUR or a signed pacman repository.
+- **Android / Obtainium:** Add `https://github.com/AlexanderGG-0520/alec-ofc-azhr` as a GitHub source and enable prereleases. APK regex: `^azahar-yw-v[0-9]+\.[0-9]+\.[0-9]+-android-arm64\.apk$`. Android package ID: `io.github.alexandergg0520.azaharyw`. Keep release signing keys consistent; back up data before uninstalling a debug build. Android Level256 behavior is not verified on-device.
+- **Arch / CachyOS:** An `azahar-yw-git` [PKGBUILD is provided](https://github.com/AlexanderGG-0520/alec-ofc-azhr/tree/integration/yw/packaging/aur), but that does **not** establish its publication on the AUR or a signed pacman repository.
 - **Linux:** Clone with submodules, switch to `integration/yw`, then build with CMake/Ninja and Qt 6 development dependencies. For reproducible releases, check out the matching `yw-vX.Y.Z` tag.
 
 Use separate console identities and join the same multiplayer room for YW2 local play. For experimental StreetPass, both peers need games running and StreetPass configured. **Always back up your saves, NAND, SDMC and user data.** Build success alone is not proof of game compatibility, including for Level256 and Pretendo.
