@@ -4,7 +4,22 @@ Do not publish a release or create a release tag until the selected
 integration/yw commit has a successful build and regression report.
 A merged PR is not evidence of a successful build.
 
-## Release gates
+## v0.5.0 prerelease policy (2026-11-28)
+
+The maintainer elected to waive manual game/device verification for this
+prerelease and collect runtime regressions through GitHub Issues. The
+manual checks below remain recommended follow-up, not publication gates.
+The maintainer's Linux Release build on PR #46 (a2d13b098) succeeded:
+241 passed, 5 skipped, zero failed, 246 CTest entries. The separate build
+log was not supplied, so absence of warnings is unconfirmed.
+
+Required for publication: successful distribution build and artifact
+validation through the existing release workflow, including Android
+release signing, checksums and release notes. Preserve prerelease status
+and disclose untested runtime behavior. Other CI results must not be
+reported as passing without evidence.
+
+## Original release gates / follow-up checklist
 
 - Successful CI on the exact candidate SHA: Linux x86_64 and ARM64,
   native Windows and MXE, macOS, Android, source package and other enabled
