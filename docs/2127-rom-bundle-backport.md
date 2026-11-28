@@ -278,3 +278,26 @@ sources are not concurrently modified. Source validation may take time
 between cancellation checks; existing unrelated background compression jobs
 are not globally coordinated. Classifier regression tests added; full
 compile, Qt manual workflow and signed fixture tests pending. AI-assisted.
+
+
+## Stage 4c-1 — installation safety audit
+
+A CIAFile abort can remove its target content directory, and Close() returns
+true even for incomplete/aborted installs. BCIA now refuses existing content
+directories or identical ticket paths before any title writes, checks again
+before each member, and explicitly checks completion and TIK/TMD/APP results.
+The ordinary CIA installation behavior is unchanged. All BCIA members now
+receive cryptographic preflight (trusted certificate import, ticket and TMD
+signatures, NCCH signature and full content SHA-256) before the first title
+write; the existing writer still independently performs its verification.
+Certificate import can populate the certificate store during preflight.
+CheckCIAToInstall retains structural-only behavior.
+
+Also clear stale CIAContainer state on a failed bounded member reload and
+avoid a zero-total Qt progress division. BCIA replacement/reinstallation is
+intentionally rejected until a transactional staging scheme is available.
+New-title installation is still sequential and I/O failures can leave earlier
+titles or tickets; this is not a transactional install. Host mutation/races
+and certificate-store rollback are not covered. This is the first audit
+increment, not a complete upstream compatibility audit. Full builds and
+signed fixtures remain unverified. AI-assisted changes.
