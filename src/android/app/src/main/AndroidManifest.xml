@@ -66,6 +66,12 @@
             android:label="@string/preferences_settings"/>
 
         <activity
+            android:name="org.citra.citra_emu.features.settings.ui.GameSettingsActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Citra.Main"
+            android:label="@string/game_specific_settings" />
+
+        <activity
             android:name="org.citra.citra_emu.activities.EmulationActivity"
             android:exported="true"
             android:theme="@style/Theme.Citra.Main"

@@ -218,4 +218,20 @@
     <string name="emulation_quickload">クイックロード</string>
     <string name="emulation_occupied_quicksave_slot">クイックセーブ-%1$tF%1$tR</string>
     <string name="update_available"> アップデートがあります</string>
-    </resources>
+
+    <string name="game_specific_settings">ゲーム別設定</string>
+    <string name="game_settings_hint">このタイトルの個別設定のみを保存します。変更は次回のゲーム起動時に適用されます。</string>
+    <string name="game_settings_inherit">グローバル設定を使用（%1$s）</string>
+    <string name="game_settings_override">個別設定：%1$s</string>
+    <string name="game_settings_save">保存</string>
+    <string name="game_settings_clear">すべてグローバル設定に戻す</string>
+    <string name="game_settings_clear_message">このタイトルの対応する個別設定をすべて解除しますか？「保存」を押すまで変更は保存されません。</string>
+    <string name="game_settings_discard">未保存の変更を破棄しますか？</string>
+    <string name="game_settings_discard_action">破棄</string>
+    <string name="game_settings_load_failed">ゲーム別設定を開けません。設定ファイルとストレージへのアクセスを確認してください。</string>
+    <string name="game_settings_invalid_value">%1$s〜%2$s の値を入力してください。</string>
+    <string name="game_settings_on">オン</string>
+    <string name="game_settings_off">オフ</string>
+    <string name="game_settings_apply">適用</string>
+    <string name="game_settings_inherit_action">グローバル設定を使用</string>
+</resources>

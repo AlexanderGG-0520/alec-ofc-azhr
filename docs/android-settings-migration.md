@@ -102,3 +102,21 @@ SAF writes are not atomic and provider failures can leave partial files. No
 automatic migration of legacy GameSettings files. Game list/UI, localization and
 native reload after UI save remain the next stage. Tests added; Android build
 and actual SAF integration remain unverified.
+
+## Stage 6 — game-specific settings UI
+
+Add a non-exported dedicated title editor reachable from the game library's
+long-press properties sheet. Use the nine native-supported options only,
+existing localized resolution/filter choices, English and Japanese UI strings,
+explicit Save, per-option inheritance and reset-all, and a discard confirmation.
+Retain the detached session in a ViewModel across Activity recreation. The
+global SettingsActivity, SystemSaveGame, native plugin authorization and other
+game-library actions remain unchanged. Saved values take effect on the next
+game launch; do not reload a different running title.
+
+Storage uses the previous stage's SAF path. Reads/writes are synchronous as in
+the existing settings UI; SAF write atomicity and process-death restoration
+of unsaved drafts are still unimplemented. No unsupported per-title settings
+are exposed. Android build and device tests are required (rotation, back,
+discard, save failure, two-title isolation, all nine options, JP/EN strings,
+zero title ID, and launch with saved/cleared overrides).

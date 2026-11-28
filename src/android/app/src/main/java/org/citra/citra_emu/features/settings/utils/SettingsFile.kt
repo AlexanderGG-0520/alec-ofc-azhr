@@ -132,8 +132,11 @@ object SettingsFile {
             ?: throw IOException("Unable to read config")
     }
 
+    fun openGameEditor(gameId: String, view: SettingsActivityView): GameSettingsEditSession? =
+        openGameEditor(gameId) { view.onSettingsFileNotFound() }
+
     @Synchronized
-    fun openGameEditor(gameId: String, view: SettingsActivityView): GameSettingsEditSession? {
+    fun openGameEditor(gameId: String, onError: (Exception) -> Unit): GameSettingsEditSession? {
         return try {
             val id = requireNotNull(GameConfigTitle.normalize(gameId)) { "Invalid title ID" }
             val global = GameConfigIni.parse(readText(getSettingsFile(FILE_NAME_CONFIG)))
@@ -142,14 +145,22 @@ object SettingsFile {
             GameSettingsEditSession(id, global, custom)
         } catch (e: Exception) {
             Log.error("[SettingsFile] Unable to open per-game config: " + e.message)
-            view.onSettingsFileNotFound()
+            onError(e)
             null
         }
     }
 
     /** Merge explicit edits into the latest per-title file, never config.ini. */
+    fun saveGameEdits(session: GameSettingsEditSession, view: SettingsActivityView): Boolean =
+        saveGameEdits(session) { e ->
+            view.showToastMessage(
+                CitraApplication.appContext.getString(R.string.error_saving, session.titleId, e.message),
+                false
+            )
+        }
+
     @Synchronized
-    fun saveGameEdits(session: GameSettingsEditSession, view: SettingsActivityView): Boolean {
+    fun saveGameEdits(session: GameSettingsEditSession, onError: (Exception) -> Unit): Boolean {
         val changes = session.pendingChanges()
         if (changes.isEmpty()) return true
         return try {
@@ -174,10 +185,7 @@ object SettingsFile {
             true
         } catch (e: Exception) {
             Log.error("[SettingsFile] Unable to save per-game config: " + e.message)
-            view.showToastMessage(
-                CitraApplication.appContext.getString(R.string.error_saving, session.titleId, e.message),
-                false
-            )
+            onError(e)
             false
         }
     }
