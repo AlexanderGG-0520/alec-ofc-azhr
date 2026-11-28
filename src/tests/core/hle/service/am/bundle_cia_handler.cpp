@@ -65,3 +65,19 @@ TEST_CASE("Boot bundle service routing is restricted to the selected update", "[
     REQUIRE_FALSE(IsBootBundleUpdateRequest(0x0004008C00123400, 0x0004008C00123400,
                                            MediaType::SDMC, 0));
 }
+
+
+TEST_CASE("Bundled DLC access is limited to an exact title and 16-bit index", "[core][am][tar]") {
+    constexpr u64 dlc = 0x0004008C00123400;
+    REQUIRE(IsBundleDLC(dlc));
+    REQUIRE_FALSE(IsBundleDLC(0x0004000E00123400));
+    REQUIRE(CanOpenBundleDLC(dlc, dlc, 0));
+    REQUIRE(CanOpenBundleDLC(dlc, dlc, 0xFFFF));
+    REQUIRE_FALSE(CanOpenBundleDLC(dlc, dlc, 0x10000));
+    REQUIRE_FALSE(CanOpenBundleDLC(dlc, 0x0004008C00123500, 0));
+    REQUIRE_FALSE(CanOpenBundleDLC(0, dlc, 0));
+    BundleCIAHandler catalog;
+    REQUIRE_FALSE(catalog.GetVerifiedDLCContents(dlc));
+    REQUIRE_FALSE(catalog.OpenVerifiedDLC(dlc, 0)->IsOpen());
+    REQUIRE_FALSE(catalog.OpenVerifiedDLC(dlc, 0x10000)->IsOpen());
+}
