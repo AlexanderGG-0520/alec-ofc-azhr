@@ -69,6 +69,31 @@ inline std::optional<StandaloneRom> SelectStandaloneRom(std::span<const Member> 
     return result;
 }
 
+// Installation bundles contain only CIA/ZCIA members plus optional metadata.
+// This is a shape check, not an authorization or content validation.
+inline bool IsCIAInstallBundle(std::span<const Member> members) {
+    std::size_t cias = 0;
+    if (members.size() > MaxFiles) {
+        return false;
+    }
+    for (const auto& member : members) {
+        if (member.name == "metadata") {
+            continue;
+        }
+        std::string name = member.name;
+        for (char& c : name) {
+            if (c >= 'A' && c <= 'Z') {
+                c = static_cast<char>(c + ('a' - 'A'));
+            }
+        }
+        if (member.size == 0 || (!name.ends_with(".cia") && !name.ends_with(".zcia"))) {
+            return false;
+        }
+        ++cias;
+    }
+    return cias != 0;
+}
+
 inline bool IsZero(const Block& block) {
     return std::ranges::all_of(block, [](auto byte) { return byte == 0; });
 }
