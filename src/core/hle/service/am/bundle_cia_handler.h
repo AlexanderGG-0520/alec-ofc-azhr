@@ -39,6 +39,14 @@ constexpr bool IsBundleDLC(u64 title_id) {
     return (title_id >> 32) == 0x0004008C;
 }
 
+// A retained session must have at least one dependency, and each selected
+// title must be of the correct category and belong to the actual base ROM.
+constexpr bool IsValidBootBundleSelection(u64 base, u64 update, u64 dlc) {
+    return (update || dlc) &&
+           (!update || (IsBundleUpdate(update) && IsBundleDependency(base, update))) &&
+           (!dlc || (IsBundleDLC(dlc) && IsBundleDependency(base, dlc)));
+}
+
 struct BundleDLCContentInfo {
     u16 index;
     u16 type;
