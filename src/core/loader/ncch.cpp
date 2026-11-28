@@ -576,6 +576,12 @@ AppLoader::CompressFileInfo AppLoader_NCCH::GetCompressFileInfo() {
     return info;
 }
 
+bool AppLoader_NCCH::IsFileBundle() {
+    // base_ncch opens the actual container during construction. Do not load
+    // the executable or hash dependencies just to display its format.
+    return base_ncch.IsFileBundle();
+}
+
 bool AppLoader_NCCH::IsFileCompressed() {
     if (base_ncch.LoadHeader() != ResultStatus::Success) {
         return false;
