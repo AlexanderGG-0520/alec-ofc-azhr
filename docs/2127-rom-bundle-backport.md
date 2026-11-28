@@ -228,3 +228,28 @@ not atomically published and cleanup can fail due to host I/O errors. Tests
 cover header round-trip, large sizes, portable names, file round-trip,
 no-overwrite and cancellation cleanup; execution and full platform builds
 are pending. AI-assisted changes.
+
+
+## Stage 4b-2 — CIA installation bundles
+
+Recognize .bcia as an install-only extension and route InstallCIA and
+CheckCIAToInstall to bounded TAR member preflight. Qt install picker and
+drag/drop accept .bcia; whole-bundle compression and boot loading reject it.
+Validate the complete archive structure, portable names, CIA/ZCIA layout,
+title category/media, duplicate titles, full contiguous content indices,
+and unencrypted NCCH headers before installing. Stream each decompressed
+CIA through the existing CIAFile writer with signature checking explicitly
+enabled but decryption authorization disabled. Install base titles before
+updates and DLC, report aggregate uncompressed progress and stop on error.
+Normal CIA/ZCIA install policy is unchanged.
+
+This conservative first implementation supports common-ticket SDMC titles
+only. Partial/sparse DLC, personalized tickets, encrypted or repacked
+signature-invalid inputs, and system titles are rejected. Preflight is
+structural, not an all-members cryptographic preflight; the writer verifies
+certificates, ticket/TMD signatures and content/NCCH hashes/signatures
+during installation. Installation is sequential, not transactional: earlier
+successful titles remain after failure, and existing CIAFile cleanup behavior
+applies to a failed member. No protection from concurrent host-file mutation,
+Android picker work, or GUI creation/extraction yet. Shape tests added;
+signed fixtures and full builds/install tests pending. AI-assisted changes.
