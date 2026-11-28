@@ -11,6 +11,7 @@
 #include <QDBusObjectPath>
 #endif
 #ifdef ENABLE_QT_UPDATE_CHECKER
+#include <functional>
 #include <QFuture>
 #include <QFutureWatcher>
 #endif
@@ -296,6 +297,8 @@ private slots:
     void OnDumpVideo();
     void OnCompressFile();
     void OnDecompressFile();
+    void OnCreateBundle();
+    void OnExtractBundle();
 #ifdef _WIN32
     void OnOpenFFmpeg();
 #endif
@@ -322,6 +325,10 @@ private slots:
 #endif
 
 private:
+    void RunBundleOperation(bool creating, const QString& description,
+                            std::function<bool(const std::function<bool(u64, u64)>&)> operation);
+    bool bundle_operation_running = false;
+
     Q_INVOKABLE void OnMoviePlaybackCompleted();
     void UpdateStatusBar();
     void UpdateBootHomeMenuState();
