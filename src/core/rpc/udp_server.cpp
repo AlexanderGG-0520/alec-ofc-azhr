@@ -24,8 +24,14 @@ public:
     }
 
     ~Impl() {
+        StopReceiving();
+    }
+
+    void StopReceiving() {
         io_context.stop();
-        worker_thread.join();
+        if (worker_thread.joinable()) {
+            worker_thread.join();
+        }
     }
 
 private:
@@ -42,7 +48,11 @@ private:
         } else if (size >= MIN_PACKET_SIZE && size <= MAX_PACKET_SIZE) {
             PacketHeader header;
             std::memcpy(&header, request_buffer.data(), sizeof(header));
-            if ((size - MIN_PACKET_SIZE) == header.packet_size) {
+            // New state-control requests are local-only. Keep legacy RPC
+            // packet behavior unchanged for existing remote tools.
+            if (IsSaveStatePacket(header.packet_type) && !remote_endpoint.address().is_loopback()) {
+                LOG_WARNING(RPC_Server, "Ignoring non-local savestate RPC request");
+            } else if ((size - MIN_PACKET_SIZE) == header.packet_size) {
                 u8* data = request_buffer.data() + MIN_PACKET_SIZE;
                 std::function<void(Packet&)> send_reply_callback =
                     std::bind(&Impl::SendReply, this, remote_endpoint, std::placeholders::_1);
@@ -92,5 +102,9 @@ UDPServer::UDPServer(std::function<void(std::unique_ptr<Packet>)> new_request_ca
     : impl(std::make_unique<Impl>(new_request_callback)) {}
 
 UDPServer::~UDPServer() = default;
+
+void UDPServer::StopReceiving() {
+    impl->StopReceiving();
+}
 
 } // namespace Core::RPC
