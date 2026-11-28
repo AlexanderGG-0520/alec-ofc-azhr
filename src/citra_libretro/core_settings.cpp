@@ -39,6 +39,7 @@ static constexpr const char* input = "input";
 
 namespace cpu {
 static constexpr const char* use_cpu_jit = citra_setting(BaseKeys::use_cpu_jit);
+static constexpr const char* use_fastinterp = citra_setting(BaseKeys::use_fastinterp);
 static constexpr const char* cpu_clock_percentage = citra_setting(BaseKeys::cpu_clock_percentage);
 } // namespace cpu
 
@@ -159,6 +160,22 @@ static constexpr retro_core_option_v2_definition option_definitions[] = {
         },
         config::enabled
     },
+#ifdef HAVE_FASTINTERP
+    {
+        config::cpu::use_fastinterp,
+        "Use Fast Interpreter",
+        "Fast Interpreter",
+        "When CPU JIT is disabled, use FastInterp instead of DynCom. Restart required.",
+        nullptr,
+        config::category::cpu,
+        {
+            { config::enabled, "Enabled" },
+            { config::disabled, "Disabled" },
+            { nullptr, nullptr }
+        },
+        config::disabled
+    },
+#endif
     {
         config::cpu::cpu_clock_percentage,
         "CPU Clock Speed",
@@ -830,6 +847,10 @@ static void ParseCpuOptions(void) {
         Settings::values.use_cpu_jit = false;
 #endif
 
+#ifdef HAVE_FASTINTERP
+    Settings::values.use_fastinterp =
+        LibRetro::FetchVariable(config::cpu::use_fastinterp, config::disabled) == config::enabled;
+#endif
     auto cpu_clock = LibRetro::FetchVariable(config::cpu::cpu_clock_percentage, "100");
     Settings::values.cpu_clock_percentage = std::stoi(cpu_clock);
 }
