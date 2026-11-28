@@ -52,7 +52,7 @@ ShowUnInstDetails show
 !define MUI_UNICON "${NSISDIR}\Contrib\Graphics\Icons\modern-uninstall.ico"
 
 ; License page
-!insertmacro MUI_PAGE_LICENSE "..\..\license.txt"
+!insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
 ; All/Current user selection page
 !insertmacro MULTIUSER_PAGE_INSTALLMODE
 ; Desktop Shortcut page
@@ -201,6 +201,8 @@ Section Uninstall
   Delete "$INSTDIR\azahar.exe"
   Delete "$INSTDIR\azahar-room.exe"
   Delete "$INSTDIR\qt.conf"
+  Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\license.txt"
   Delete "$INSTDIR\uninst.exe"
   RMDir /r "$INSTDIR\plugins"
   RMDir /r "$INSTDIR\scripting"

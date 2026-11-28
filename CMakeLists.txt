@@ -602,6 +602,11 @@ endif()
 # Installation instructions
 # =========================
 
+if (UNIX AND NOT APPLE AND NOT ANDROID)
+    install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/license.txt"
+            DESTINATION "${CMAKE_INSTALL_PREFIX}/share/licenses/azahar")
+endif()
+
 # Install freedesktop.org metadata files, following those specifications:
 # http://standards.freedesktop.org/desktop-entry-spec/desktop-entry-spec-latest.html
 # http://standards.freedesktop.org/icon-theme-spec/icon-theme-spec-latest.html
