@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <utility>
+
 #include <boost/serialization/access.hpp>
 #include "common/assert.h"
 #include "common/bit_field.h"
@@ -346,11 +348,11 @@ public:
     }
 
     [[nodiscard]] constexpr T&& operator*() && {
-        return *expected;
+        return *std::move(expected);
     }
 
     [[nodiscard]] constexpr const T&& operator*() const&& {
-        return *expected;
+        return *std::move(expected);
     }
 
     [[nodiscard]] constexpr T& Unwrap() & {

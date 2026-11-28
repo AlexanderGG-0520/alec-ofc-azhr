@@ -10,6 +10,7 @@ add_executable(tests
     input_common/mouse.cpp
     ../input_common/mouse.cpp
     core/core_timing.cpp
+    core/hle/result.cpp
     core/rpc/savestate_packet.cpp
     core/arm/fastinterp.cpp
     core/file_sys/path_parser.cpp
