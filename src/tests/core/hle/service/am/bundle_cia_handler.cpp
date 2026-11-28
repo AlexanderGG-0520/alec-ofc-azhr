@@ -53,3 +53,15 @@ TEST_CASE("Verified update access does not expose missing titles or DLC", "[core
     REQUIRE_FALSE(handler.OpenVerifiedUpdate(0x0004000E00123400)->IsOpen());
     REQUIRE_FALSE(handler.OpenVerifiedUpdate(0x0004008C00123400)->IsOpen());
 }
+
+TEST_CASE("Boot bundle service routing is restricted to the selected update", "[core][am][tar]") {
+    constexpr u64 update = 0x0004000E00123400;
+    REQUIRE(IsBootBundleUpdateRequest(update, update, MediaType::SDMC, 0));
+    REQUIRE_FALSE(IsBootBundleUpdateRequest(0, update, MediaType::SDMC, 0));
+    REQUIRE_FALSE(IsBootBundleUpdateRequest(update, 0x0004000E00123500, MediaType::SDMC, 0));
+    REQUIRE_FALSE(IsBootBundleUpdateRequest(update, update, MediaType::SDMC, 1));
+    REQUIRE_FALSE(IsBootBundleUpdateRequest(update, update, MediaType::NAND, 0));
+    REQUIRE_FALSE(IsBootBundleUpdateRequest(update, update, MediaType::GameCard, 0));
+    REQUIRE_FALSE(IsBootBundleUpdateRequest(0x0004008C00123400, 0x0004008C00123400,
+                                           MediaType::SDMC, 0));
+}

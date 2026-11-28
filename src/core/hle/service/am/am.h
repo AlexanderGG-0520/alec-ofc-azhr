@@ -10,6 +10,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -50,6 +51,8 @@ class RequestParser;
 }
 
 namespace Service::AM {
+
+class BundleCIAHandler;
 
 namespace ErrCodes {
 enum {
@@ -1181,6 +1184,14 @@ public:
         force_new_device_id = true;
     }
 
+    // Host-loader-only publication of the selected verified boot update.
+    // This is separate from persistent title/ticket lists and install/delete paths.
+    void SetBootBundleUpdate(std::shared_ptr<BundleCIAHandler> catalog, u64 title_id);
+    std::optional<FileSys::TitleMetadata> GetBootBundleUpdateMetadata(
+        FS::MediaType media_type, u64 title_id);
+    std::unique_ptr<FileUtil::IOFileBase> OpenBootBundleUpdate(
+        FS::MediaType media_type, u64 title_id, u32 content_index);
+
     /// Refresh title/ticket lists after restoring the service from a savestate.
     void ScanForAllTitles();
 
@@ -1207,6 +1218,9 @@ private:
     std::future<void> scan_titles_future;
     std::future<void> scan_all_future;
     std::mutex am_lists_mutex;
+    std::mutex boot_bundle_mutex;
+    std::shared_ptr<BundleCIAHandler> boot_bundle_catalog;
+    u64 boot_bundle_title_id = 0;
     std::array<std::vector<u64_le>, 3> am_title_list;
     std::multimap<u64, u64> am_ticket_list;
 

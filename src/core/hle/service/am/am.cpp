@@ -38,6 +38,7 @@
 #include "core/hle/service/am/am_net.h"
 #include "core/hle/service/am/am_sys.h"
 #include "core/hle/service/am/am_u.h"
+#include "core/hle/service/am/bundle_cia_handler.h"
 #include "core/hle/service/am/trust_chain.h"
 #include "core/hle/service/fs/archive.h"
 #include "core/hle/service/fs/fs_user.h"
@@ -2307,6 +2308,41 @@ void Module::Interface::GetProgramList(Kernel::HLERequestContext& ctx) {
     }
 }
 
+void Module::SetBootBundleUpdate(std::shared_ptr<BundleCIAHandler> catalog, u64 title_id) {
+    std::scoped_lock lock(boot_bundle_mutex);
+    boot_bundle_catalog.reset();
+    boot_bundle_title_id = 0;
+    if (catalog && IsBundleUpdate(title_id) &&
+        catalog->HasContent(title_id, FS::MediaType::SDMC, 0)) {
+        boot_bundle_catalog = std::move(catalog);
+        boot_bundle_title_id = title_id;
+    }
+}
+
+std::optional<FileSys::TitleMetadata> Module::GetBootBundleUpdateMetadata(
+    FS::MediaType media_type, u64 title_id) {
+    std::scoped_lock lock(boot_bundle_mutex);
+    if (!boot_bundle_catalog || !IsBootBundleUpdateRequest(boot_bundle_title_id, title_id,
+                                                           media_type, 0)) {
+        return std::nullopt;
+    }
+    const auto* metadata = boot_bundle_catalog->GetTitleMetadata(title_id, media_type);
+    if (!metadata) {
+        return std::nullopt;
+    }
+    return *metadata;
+}
+
+std::unique_ptr<FileUtil::IOFileBase> Module::OpenBootBundleUpdate(
+    FS::MediaType media_type, u64 title_id, u32 content_index) {
+    std::scoped_lock lock(boot_bundle_mutex);
+    if (boot_bundle_catalog && IsBootBundleUpdateRequest(boot_bundle_title_id, title_id,
+                                                        media_type, content_index)) {
+        return boot_bundle_catalog->OpenVerifiedUpdate(title_id);
+    }
+    return std::make_unique<FileUtil::NullIOFile>();
+}
+
 Result GetTitleInfoFromList(Core::System& system, std::span<const u64> title_id_list,
                             Service::FS::MediaType media_type,
                             std::vector<TitleInfo>& title_info_out) {
@@ -2360,8 +2396,23 @@ Result GetTitleInfoFromList(Core::System& system, std::span<const u64> title_id_
             TitleInfo title_info = {};
             title_info.tid = title_id_list[i];
 
+            std::optional<FileSys::TitleMetadata> bundle_tmd;
+            if (auto module = GetModule(system)) {
+                bundle_tmd = module->GetBootBundleUpdateMetadata(media_type, title_id_list[i]);
+            }
             FileSys::TitleMetadata tmd;
-            if (tmd.Load(tmd_path) == Loader::ResultStatus::Success) {
+            if (bundle_tmd) {
+                // Report the same update selected by the loader, not a stale installed TMD.
+                tmd = std::move(*bundle_tmd);
+                title_info.version = tmd.GetTitleVersion();
+                title_info.type = tmd.GetTitleType();
+                for (std::size_t pos = 0; pos < tmd.GetContentCount(); ++pos) {
+                    if (tmd.GetContentIndexByPosition(pos) == 0) {
+                        title_info.size = tmd.GetContentSizeByIndex(pos);
+                        break;
+                    }
+                }
+            } else if (tmd.Load(tmd_path) == Loader::ResultStatus::Success) {
                 // TODO(shinyquagsire23): This is the total size of all files this process owns,
                 // including savefiles and other content. This comes close but is off.
                 title_info.size = tmd.GetContentSizeByIndex(FileSys::TMDContentIndex::Main);
@@ -4938,6 +4989,10 @@ void Module::Interface::Sign(Kernel::HLERequestContext& ctx) {
 template <class Archive>
 void Module::serialize(Archive& ar, const unsigned int) {
     std::scoped_lock lock(am_lists_mutex);
+    // Catalog is host session state, not serialized guest-owned data.
+    if constexpr (Archive::is_loading::value) {
+        SetBootBundleUpdate(nullptr, 0);
+    }
     DEBUG_SERIALIZATION_POINT;
     ar & cia_installing;
     ar & force_old_device_id;

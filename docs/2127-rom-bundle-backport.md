@@ -96,3 +96,24 @@ The loader borrows the host file; it does not defend against concurrent host
 file replacement or serialize a catalog. Real signed fixtures, actual boot,
 kernel capability mismatch, installed precedence, archive lifetime/save-state,
 and full build/test validation remain pending. AI-assisted implementation.
+
+
+## Stage 3c-2a — selected update AM/FS read queries
+
+Publish only the verified bundled update actually selected by the boot loader
+after successful executable load. AM module owns the transient catalog and
+serializes access with a separate mutex. Direct title-info requests can return
+the selected TMD's version/type/main content size. NCCH archive read lookup
+can open content zero for precisely that update on SDMC, reusing signature,
+ticket rights and content digest verification. Existing installation and
+deletion paths and title/ticket list scanning are unchanged. Clear on next
+NCCH load and on AM state deserialization; no catalog persistence. Existing
+already-open serialized file handles are not covered by this change.
+
+DLC and additional update content remain unsupported. Guest entitlement and
+list semantics must be addressed separately, especially the pre-existing
+legacy missing-ticket rights fallback. No new rights are granted and no
+bundled tickets are added to the installed ticket database. Direct query
+fallback after savestate restore and repeated hashing performance need
+testing; full build, real archive and service integration are unverified.
+AI-assisted implementation.
