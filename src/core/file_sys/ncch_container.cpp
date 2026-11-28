@@ -142,6 +142,9 @@ std::unique_ptr<FileUtil::IOFileBase> NCCHContainer::AutoOpenNCCHNCSD(
         return false;
     };
 
+    if (!in_file || !in_file->IsOpen() || !in_file->IsGood()) {
+        return std::make_unique<FileUtil::NullIOFile>();
+    }
     // Check if it's a simple file.
     if (has_ncch_magic(in_file)) {
         return in_file->OpenCopy();
@@ -151,7 +154,10 @@ std::unique_ptr<FileUtil::IOFileBase> NCCHContainer::AutoOpenNCCHNCSD(
 
     // Check in loop for special files, including nested files.
     bool wrapped = false;
-    while (true) {
+    for (unsigned depth = 0; depth < 4; ++depth) {
+        if (!file || !file->IsOpen() || !file->IsGood()) {
+            return std::make_unique<FileUtil::NullIOFile>();
+        }
         // 1st: Crypto file
         if (HW::UniqueData::IsUniqueCryptoFile(file.get(),
                                                HW::UniqueData::UniqueCryptoFileID::NCCH)) {
@@ -167,6 +173,9 @@ std::unique_ptr<FileUtil::IOFileBase> NCCHContainer::AutoOpenNCCHNCSD(
 
         // 2nd: Z3DS file
         if (FileUtil::Z3DSReadIOFile::IsZ3DSIOFile(file.get())) {
+            if (file->GetType().HasCompressedType()) {
+                return std::make_unique<FileUtil::NullIOFile>();
+            }
             wrapped = true;
             file = std::make_unique<FileUtil::Z3DSReadIOFile>(std::move(file));
             if (has_ncch_magic(file.get())) {
