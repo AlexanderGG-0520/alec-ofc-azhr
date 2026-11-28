@@ -79,26 +79,68 @@ bool BundleCIAHandler::RegisterBundle(const std::string& filename, u64 base_titl
     return true;
 }
 
+namespace {
+bool VerifyBundleMetadata(FileSys::CIAContainer& container) {
+    auto& ticket = container.GetTicket();
+    return ticket.GetConsoleID() == 0 && VerifyTicket(ticket).IsSuccess() &&
+           VerifyTitleMetadata(container.GetTitleMetadata()).IsSuccess();
+}
+} // namespace
+
 std::unique_ptr<FileUtil::IOFileBase> BundleCIAHandler::OpenVerifiedUpdate(u64 title_id) {
+    if (!IsBundleUpdate(title_id)) {
+        return std::make_unique<FileUtil::NullIOFile>();
+    }
+    return OpenVerifiedContent(title_id, 0);
+}
+
+std::optional<std::vector<BundleDLCContentInfo>> BundleCIAHandler::GetVerifiedDLCContents(
+    u64 title_id) {
+    const auto it = containers.find(title_id);
+    if (!IsBundleDLC(title_id) || it == containers.end() || !VerifyBundleMetadata(it->second)) {
+        return std::nullopt;
+    }
+    auto& container = it->second;
+    auto& ticket = container.GetTicket();
+    const auto& tmd = container.GetTitleMetadata();
+    std::vector<BundleDLCContentInfo> result;
+    result.reserve(tmd.GetContentCount());
+    for (std::size_t pos = 0; pos < tmd.GetContentCount(); ++pos) {
+        const u16 index = tmd.GetContentIndexByPosition(pos);
+        result.push_back({index, tmd.GetContentTypeByIndex(pos), tmd.GetContentIDByIndex(pos),
+                          tmd.GetContentSizeByIndex(pos), ticket.HasRights(index),
+                          container.HasBundleContent(index)});
+    }
+    return result;
+}
+
+std::unique_ptr<FileUtil::IOFileBase> BundleCIAHandler::OpenVerifiedDLC(u64 title_id, u32 index) {
+    if (!CanOpenBundleDLC(title_id, title_id, index)) {
+        return std::make_unique<FileUtil::NullIOFile>();
+    }
+    return OpenVerifiedContent(title_id, static_cast<u16>(index));
+}
+
+std::unique_ptr<FileUtil::IOFileBase> BundleCIAHandler::OpenVerifiedContent(u64 title_id,
+                                                                         u16 index) {
     const auto fail = [] { return std::make_unique<FileUtil::NullIOFile>(); };
     const auto it = containers.find(title_id);
-    if (!IsBundleUpdate(title_id) || it == containers.end()) {
+    if (it == containers.end()) {
         return fail();
     }
     auto& container = it->second;
     auto& ticket = container.GetTicket();
     const auto& tmd = container.GetTitleMetadata();
-    if (ticket.GetConsoleID() != 0 || VerifyTicket(ticket).IsError() ||
-        VerifyTitleMetadata(tmd).IsError() || !ticket.HasRights(0)) {
-        LOG_ERROR(Service_AM, "Bundled update ticket or TMD verification failed");
+    if (!VerifyBundleMetadata(container) || !ticket.HasRights(index)) {
+        LOG_ERROR(Service_AM, "Bundled content metadata or rights verification failed");
         return fail();
     }
-    // TMD accessors are positional; content index 0 may be absent in a sparse table.
+    // TMD accessors are positional; the requested index may be absent in a sparse table.
     for (std::size_t i = 0; i < tmd.GetContentCount(); ++i) {
-        if (tmd.GetContentIndexByPosition(i) != 0) {
+        if (tmd.GetContentIndexByPosition(i) != index) {
             continue;
         }
-        auto file = container.OpenBundleContent(0);
+        auto file = container.OpenBundleContent(index);
         constexpr u64 max_content_size = 0xFFFFFFFFULL;
         const u64 size = tmd.GetContentSizeByIndex(i);
         if (!file->IsOpen() || !file->IsGood() || size == 0 || size > max_content_size ||
@@ -120,7 +162,7 @@ std::unique_ptr<FileUtil::IOFileBase> BundleCIAHandler::OpenVerifiedUpdate(u64 t
         std::array<u8, CryptoPP::SHA256::DIGESTSIZE> digest{};
         hash.Final(digest.data());
         if (digest != tmd.GetContentHashByIndex(i) || !file->Seek(0, SEEK_SET)) {
-            LOG_ERROR(Service_AM, "Bundled update content hash mismatch");
+            LOG_ERROR(Service_AM, "Bundled content hash mismatch");
             return fail();
         }
         return file;
