@@ -117,3 +117,20 @@ TEST_CASE("Stage 2 bundle selection is unambiguous and standalone", "[common][ta
                                                           {"dlc.cia", 1536, 512}}));
     REQUIRE_FALSE(SelectStandaloneRom(std::vector<Member>{{"game.bcci", 512, 512}}));
 }
+
+
+TEST_CASE("Bundle identification may allow dependencies without granting access", "[common][tar]") {
+    const std::vector<Member> update{{"metadata", 512, 12}, {"game.cci", 1536, 512},
+                                     {"update.ZCIA", 2560, 512}};
+    REQUIRE_FALSE(SelectStandaloneRom(update));
+    const auto main = SelectStandaloneRom(update, true);
+    REQUIRE(main);
+    REQUIRE(main->name == "game.cci");
+    REQUIRE_FALSE(SelectStandaloneRom(std::vector<Member>{{"update.cia", 512, 512}}, true));
+    REQUIRE_FALSE(SelectStandaloneRom(std::vector<Member>{{"game.cci", 512, 512},
+                                                          {"update.cia", 1536, 0}}, true));
+    REQUIRE_FALSE(SelectStandaloneRom(std::vector<Member>{{"game.cci", 512, 512},
+                                                          {"second.cxi", 1536, 512}}, true));
+    REQUIRE_FALSE(SelectStandaloneRom(std::vector<Member>{{"game.cci", 512, 512},
+                                                          {"unknown.bin", 1536, 512}}, true));
+}
