@@ -1,6 +1,6 @@
 // Copyright 2014-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #include <iomanip>
 #include <memory>
@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <INIReader.h>
 #include <boost/hana/string.hpp>
+#include "common/android_game_config.h"
 #include "common/file_util.h"
 #include "common/logging/backend.h"
 #include "common/logging/log.h"
@@ -25,7 +26,7 @@
 #include "jni/default_ini.h"
 #include "jni/input_manager.h"
 
-Config::Config() {
+Config::Config(u64 title_id_) : title_id(title_id_) {
     // TODO: Don't hardcode the path; let the frontend decide where to put the config files.
     android_config_loc = FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir) + "config.ini";
     std::string ini_buffer;
@@ -102,6 +103,84 @@ void Config::ReadSetting(const std::string& group, Settings::Setting<Type, range
     }
 }
 
+void Config::LoadPerGameConfig() {
+    per_game_config.reset();
+    const auto relative = AndroidGameConfig::RelativePath(title_id);
+    if (relative.empty()) {
+        return;
+    }
+
+    const auto location = FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir) + relative;
+    std::string buffer;
+    FileUtil::ReadFileToString(true, location, buffer);
+    if (buffer.empty()) {
+        return;
+    }
+    auto candidate = std::make_unique<INIReader>(buffer.c_str(), buffer.size());
+    if (candidate->ParseError() != 0) {
+        LOG_WARNING(Config, "Ignoring malformed per-game config: {}", location);
+        return;
+    }
+    per_game_config = std::move(candidate);
+}
+
+template <typename Type>
+std::optional<Type> Config::ReadOverride(const std::string& group, const std::string& key,
+                                        Type min, Type max) const {
+    if (!per_game_config || !per_game_config->HasValue(group, key)) {
+        return std::nullopt;
+    }
+    const auto value =
+        AndroidGameConfig::Parse<Type>(per_game_config->Get(group, key, ""), min, max);
+    if (!value) {
+        LOG_WARNING(Config, "Ignoring invalid per-game setting [{}/{}]", group, key);
+    }
+    return value;
+}
+
+template <typename Type, bool ranged>
+void Config::ReadGameSetting(const std::string& group,
+                             Settings::SwitchableSetting<Type, ranged>& setting,
+                             Type min, Type max) {
+    setting.SetGlobal(true);
+    ReadSetting(group, static_cast<Settings::Setting<Type, ranged>&>(setting));
+    if (const auto value = ReadOverride(group, setting.GetLabel(), min, max)) {
+        setting.SetGlobal(false);
+        setting.SetValue(*value);
+    }
+}
+
+void Config::ReadFrameLimit() {
+    auto& setting = Settings::values.frame_limit;
+    setting.SetGlobal(true);
+    ReadSetting("Renderer", setting);
+    const double global_limit = setting.GetValue();
+    const bool global_enabled = android_config->GetBoolean("Renderer", "use_frame_limit", true);
+    if (!global_enabled) {
+        setting = 0;
+    }
+    const auto enabled = ReadOverride("Renderer", "use_frame_limit", false, true);
+    const auto limit = ReadOverride("Renderer", setting.GetLabel(), 0.0, 1000.0);
+    const auto effective = AndroidGameConfig::ResolveFrameLimit(global_enabled, global_limit,
+                                                                enabled, limit);
+    if (effective.custom) {
+        setting.SetGlobal(false);
+        setting = effective.value;
+    }
+}
+
+void Config::RestoreGlobalOverrides() {
+    auto& v = Settings::values;
+    v.cpu_clock_percentage.SetGlobal(true);
+    v.resolution_factor.SetGlobal(true);
+    v.frame_limit.SetGlobal(true);
+    v.texture_filter.SetGlobal(true);
+    v.texture_sampling.SetGlobal(true);
+    v.use_integer_scaling.SetGlobal(true);
+    v.filter_mode.SetGlobal(true);
+    v.volume.SetGlobal(true);
+}
+
 void Config::ReadValues() {
     // Controls
     for (int i = 0; i < Settings::NativeButton::NumButtons; ++i) {
@@ -135,7 +214,7 @@ void Config::ReadValues() {
 
     // Core
     ReadSetting("Core", Settings::values.use_cpu_jit);
-    ReadSetting("Core", Settings::values.cpu_clock_percentage);
+    ReadGameSetting("Core", Settings::values.cpu_clock_percentage, s32{5}, s32{400});
 
     // Renderer
     Settings::values.use_gles = android_config->GetBoolean("Renderer", "use_gles", true);
@@ -148,19 +227,16 @@ void Config::ReadValues() {
     ReadSetting("Renderer", Settings::values.disable_spirv_optimizer);
     ReadSetting("Renderer", Settings::values.use_hw_shader);
     ReadSetting("Renderer", Settings::values.use_shader_jit);
-    ReadSetting("Renderer", Settings::values.resolution_factor);
+    ReadGameSetting("Renderer", Settings::values.resolution_factor, u32{0}, u32{18});
     ReadSetting("Renderer", Settings::values.use_disk_shader_cache);
     ReadSetting("Renderer", Settings::values.use_vsync);
     ReadSetting("Renderer", Settings::values.use_skip_duplicate_frames);
-    ReadSetting("Renderer", Settings::values.texture_filter);
-    ReadSetting("Renderer", Settings::values.texture_sampling);
+    ReadGameSetting("Renderer", Settings::values.texture_filter, Settings::TextureFilter::NoFilter,
+                    Settings::TextureFilter::MMPX);
+    ReadGameSetting("Renderer", Settings::values.texture_sampling, Settings::TextureSampling::GameControlled,
+                    Settings::TextureSampling::Linear);
     ReadSetting("Renderer", Settings::values.turbo_limit);
-    // Workaround to map Android setting for enabling the frame limiter to the format Citra expects
-    if (android_config->GetBoolean("Renderer", "use_frame_limit", true)) {
-        ReadSetting("Renderer", Settings::values.frame_limit);
-    } else {
-        Settings::values.frame_limit = 0;
-    }
+    ReadFrameLimit();
 
     ReadSetting("Renderer", Settings::values.render_3d);
     ReadSetting("Renderer", Settings::values.factor_3d);
@@ -171,8 +247,8 @@ void Config::ReadValues() {
         default_shader = "Horizontal (builtin)";
     Settings::values.pp_shader_name =
         android_config->GetString("Renderer", "pp_shader_name", default_shader);
-    ReadSetting("Renderer", Settings::values.filter_mode);
-    ReadSetting("Renderer", Settings::values.use_integer_scaling);
+    ReadGameSetting("Renderer", Settings::values.filter_mode, false, true);
+    ReadGameSetting("Renderer", Settings::values.use_integer_scaling, false, true);
 
     ReadSetting("Renderer", Settings::values.bg_red);
     ReadSetting("Renderer", Settings::values.bg_green);
@@ -245,7 +321,7 @@ void Config::ReadValues() {
     ReadSetting("Audio", Settings::values.enable_audio_stretching);
     ReadSetting("Audio", Settings::values.enable_realtime_audio);
     ReadSetting("Audio", Settings::values.simulate_headphones_plugged);
-    ReadSetting("Audio", Settings::values.volume);
+    ReadGameSetting("Audio", Settings::values.volume, 0.0f, 1.0f);
     ReadSetting("Audio", Settings::values.output_type);
     ReadSetting("Audio", Settings::values.output_device);
     ReadSetting("Audio", Settings::values.input_type);
@@ -349,6 +425,9 @@ void Config::Reload() {
                        *key);
         }
     }
-    LoadINI(DefaultINI::android_config_default_file_content);
-    ReadValues();
+    RestoreGlobalOverrides();
+    if (LoadINI(DefaultINI::android_config_default_file_content)) {
+        LoadPerGameConfig();
+        ReadValues();
+    }
 }
