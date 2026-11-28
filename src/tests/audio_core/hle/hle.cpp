@@ -166,7 +166,7 @@ TEST_CASE("HLE DSP sleep delays the pipe reply and receive-ready interrupt", "[a
     REQUIRE(dsp.GetPipeReadableSize(DspPipe::Audio) == 0);
     REQUIRE(pipe_interrupts == 0);
 
-    auto* timer = timing.GetTimer(0);
+    const auto timer = timing.GetTimer(0);
     auto advance = [&] {
         timer->SetNextSlice();
         timer->AddTicks(timer->GetDowncount());
