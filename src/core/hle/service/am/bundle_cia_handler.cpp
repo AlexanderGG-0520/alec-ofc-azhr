@@ -94,6 +94,19 @@ std::unique_ptr<FileUtil::IOFileBase> BundleCIAHandler::OpenVerifiedUpdate(u64 t
     return OpenVerifiedContent(title_id, 0);
 }
 
+bool BundleCIAHandler::HasVerifiedUpdateRights(u64 title_id, u32 index) {
+    if (!IsBundleUpdate(title_id) || index != 0) {
+        return false;
+    }
+    const auto it = containers.find(title_id);
+    if (it == containers.end()) {
+        return false;
+    }
+    auto& container = it->second;
+    return container.HasBundleContent(0) && VerifyBundleMetadata(container) &&
+           container.GetTicket().HasRights(0);
+}
+
 std::optional<std::vector<BundleDLCContentInfo>> BundleCIAHandler::GetVerifiedDLCContents(
     u64 title_id) {
     const auto it = containers.find(title_id);
