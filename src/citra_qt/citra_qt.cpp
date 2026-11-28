@@ -12,6 +12,7 @@
 #include <optional>
 #include <thread>
 #include <unordered_map>
+#include <QEventLoop>
 #include <QFileDialog>
 #include <QFutureWatcher>
 #include <QIcon>
@@ -19,6 +20,7 @@
 #include <QMessageBox>
 #include <QPalette>
 #include <QSysInfo>
+#include <QTimer>
 #include <QtConcurrent/QtConcurrentMap>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtGui>
@@ -3386,12 +3388,28 @@ bool ValidateBundleSources(const std::vector<FileUtil::TarSource>& sources, Bund
             cia_ids.push_back(id);
             continue;
         }
+        const bool compressed = source.name.ends_with(".zcci") || source.name.ends_with(".zcxi");
+        FileUtil::IOFile raw(source.path, "rb");
+        if (!raw.IsOpen() || !raw.IsGood()) {
+            return false;
+        }
+        const u32 expected_magic = kind == BundleKind::NCSD
+                                       ? FileUtil::MakeMagic('N', 'C', 'S', 'D')
+                                       : FileUtil::MakeMagic('N', 'C', 'C', 'H');
+        if (!compressed) {
+            u32 magic{};
+            if (raw.ReadAtBytes(&magic, sizeof(magic), 0x100) != sizeof(magic) ||
+                magic != expected_magic) {
+                return false;
+            }
+        } else if (!FileUtil::Z3DSReadIOFile::IsZ3DSIOFile(&raw)) {
+            return false;
+        }
         auto loader = Loader::GetLoader(source.path);
         if (!loader || loader->IsFileBundle() ||
             loader->GetFileType() != (kind == BundleKind::NCSD ? Loader::FileType::CCI
                                                                : Loader::FileType::CXI) ||
-            loader->IsFileCompressed() !=
-                (source.name.ends_with(".zcci") || source.name.ends_with(".zcxi"))) {
+            loader->IsFileCompressed() != compressed) {
             return false;
         }
         u64 id = 0;
@@ -3435,7 +3453,7 @@ void GMainWindow::RunBundleOperation(
     QTimer timer;
     connect(&timer, &QTimer::timeout, &dialog, [&dialog, fraction] {
         const int value = fraction->load();
-        if (value >= 0) {
+        if (value >= 0 && !dialog.wasCanceled()) {
             dialog.setRange(0, 1000);
             dialog.setValue(value);
         }
