@@ -10,6 +10,10 @@
 #include "core/file_sys/ncch_container.h"
 #include "core/loader/loader.h"
 
+namespace Service::AM {
+class BundleCIAHandler;
+}
+
 namespace Loader {
 
 /// Loads an NCCH file (e.g. from a CCI, or the first NCCH in a CXI)
@@ -38,6 +42,7 @@ public:
     }
 
     ResultStatus Load(std::shared_ptr<Kernel::Process>& process) override;
+    bool RestoreHostResources() override;
 
     std::pair<std::optional<u32>, ResultStatus> LoadCoreVersion() override;
 
@@ -103,6 +108,14 @@ private:
     FileSys::NCCHContainer base_ncch;
     FileSys::NCCHContainer update_ncch;
     FileSys::NCCHContainer* overlay_ncch;
+
+    // Retained across Shutdown(true), released with the loader on normal shutdown.
+    // Keep the exact boot selection instead of selecting a different installed
+    // update when a savestate recreates the AM module.
+    std::shared_ptr<Service::AM::BundleCIAHandler> boot_bundle_catalog;
+    u64 boot_bundle_base_id = 0;
+    u64 boot_bundle_update_id = 0;
+    u64 boot_bundle_dlc_id = 0;
 
     std::vector<u32> preferred_regions;
 
