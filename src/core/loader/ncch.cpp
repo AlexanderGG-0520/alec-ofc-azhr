@@ -418,7 +418,8 @@ ResultStatus AppLoader_NCCH::ReadTitle(std::string& title) {
 
 AppLoader::CompressFileInfo AppLoader_NCCH::GetCompressFileInfo() {
     CompressFileInfo info{};
-    if (base_ncch.LoadHeader() != ResultStatus::Success) {
+    // Compression still operates on the whole source path, not an archive member.
+    if (base_ncch.LoadHeader() != ResultStatus::Success || base_ncch.IsFileBundle()) {
         info.is_supported = false;
         return info;
     }

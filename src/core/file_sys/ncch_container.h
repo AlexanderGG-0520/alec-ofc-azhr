@@ -355,6 +355,10 @@ public:
         return file->GetType().HasCompressedType();
     }
 
+    bool IsFileBundle() const {
+        return file && file->GetType().HasType(FileUtil::IOType::Type::TarIOFile);
+    }
+
     NCCH_Header ncch_header{};
     ExeFs_Header exefs_header;
     ExHeader_Header exheader_header;

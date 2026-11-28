@@ -11,6 +11,7 @@
 #include "common/common_types.h"
 #include "common/file_derived.h"
 #include "common/logging/log.h"
+#include "common/tar_file.h"
 #include "core/core.h"
 #include "core/file_sys/layered_fs.h"
 #include "core/file_sys/ncch_container.h"
@@ -149,10 +150,12 @@ std::unique_ptr<FileUtil::IOFileBase> NCCHContainer::AutoOpenNCCHNCSD(
     std::unique_ptr<FileUtil::IOFileBase> file = in_file->OpenCopy();
 
     // Check in loop for special files, including nested files.
+    bool wrapped = false;
     while (true) {
         // 1st: Crypto file
         if (HW::UniqueData::IsUniqueCryptoFile(file.get(),
                                                HW::UniqueData::UniqueCryptoFileID::NCCH)) {
+            wrapped = true;
             file = HW::UniqueData::OpenUniqueCryptoFile(std::move(file), "rb",
                                                         HW::UniqueData::UniqueCryptoFileID::NCCH);
             if (has_ncch_magic(file.get())) {
@@ -164,6 +167,7 @@ std::unique_ptr<FileUtil::IOFileBase> NCCHContainer::AutoOpenNCCHNCSD(
 
         // 2nd: Z3DS file
         if (FileUtil::Z3DSReadIOFile::IsZ3DSIOFile(file.get())) {
+            wrapped = true;
             file = std::make_unique<FileUtil::Z3DSReadIOFile>(std::move(file));
             if (has_ncch_magic(file.get())) {
                 return file;
@@ -172,9 +176,37 @@ std::unique_ptr<FileUtil::IOFileBase> NCCHContainer::AutoOpenNCCHNCSD(
             }
         }
 
-        // 3rd: File not recognized
-        return std::make_unique<FileUtil::NullIOFile>();
+        break;
     }
+
+    // A bundle is an outer TAR, not a recursive wrapper. Preserve the existing
+    // raw/crypto/Z3DS handling above and never reopen an archive inside a member.
+    if (!wrapped && !in_file->GetType().HasType(FileUtil::IOType::Type::TarIOFile)) {
+        auto tar = FileUtil::TarArchive::OpenTarArchive(in_file->OpenCopy());
+        if (tar) {
+            const auto rom = FileUtil::TarDetail::SelectStandaloneRom(tar->GetFileList());
+            if (rom) {
+                auto member = tar->OpenSubFile(rom->name);
+                if (member->IsGood() && member->IsOpen()) {
+                    if (rom->compressed) {
+                        if (!FileUtil::Z3DSReadIOFile::IsZ3DSIOFile(member.get())) {
+                            return std::make_unique<FileUtil::NullIOFile>();
+                        }
+                        member = std::make_unique<FileUtil::Z3DSReadIOFile>(std::move(member));
+                    }
+                    const u32 expected = rom->ncsd ? FileUtil::MakeMagic('N', 'C', 'S', 'D')
+                                                   : FileUtil::MakeMagic('N', 'C', 'C', 'H');
+                    u32 magic{};
+                    if (member->IsOpen() && member->IsGood() &&
+                        member->ReadAtArray<u32>(&magic, 1, 0x100) == sizeof(magic) &&
+                        magic == expected) {
+                        return member;
+                    }
+                }
+            }
+        }
+    }
+    return std::make_unique<FileUtil::NullIOFile>();
 }
 
 NCCHContainer::NCCHContainer(const std::string& filepath, u32 ncch_offset, u32 partition)

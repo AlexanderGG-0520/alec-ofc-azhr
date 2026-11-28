@@ -24,3 +24,12 @@ signature verification, authorization and Level256 code remain untouched.
 Added synthetic header/index regression tests. Full build, IOFile integration
 and serialization roundtrip, actual GodMode9 bundles, large files, compressed
 members and platform-specific tests remain pending. AI-assisted implementation.
+
+
+## Stage 2 — standalone ROM loader
+
+NCCHContainer now opens a single flat CCI/3DS or CXI/APP member (including ZCCI/ZCXI) through the bounded TAR reader, reusing the existing NCCH/NCSD loading path. The inner magic must agree with the member extension; the existing raw/crypto/Z3DS path takes precedence. No recursive TAR opening or extraction. The outer filename remains the backing path. The legacy whole-file compression API rejects bundled ROMs.
+
+Only a single ROM and optional `metadata` member are accepted at this stage. Metadata is not interpreted or trusted. Other visible members (including CIA/ZCIA dependencies) and ambiguous ROM selection are rejected until AM integration; this intentionally avoids booting a base title without its bundled update. Recognize .bcci/.bcxi extensions without extension-only fallback for invalid bundles. .bcia, bundled title registration, front-end filters/labels, creation, extraction and updated icon/title selection are deferred. This is narrower than upstream #2369.
+
+Synthetic selection cases added. Full build, actual Z3DS/TAR reader and loader integration, save-state roundtrip, encrypted input regression, installed update overlay, and Android/desktop boot tests remain pending. AI-assisted implementation.

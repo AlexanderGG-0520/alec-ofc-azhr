@@ -29,6 +29,39 @@ struct Member {
     std::size_t size;
 };
 
+// Stage 2 accepts exactly one standalone ROM and optional Azahar metadata.
+// Do not silently boot without bundled updates/DLC before AM registration exists.
+struct StandaloneRom {
+    std::string name;
+    bool ncsd;
+    bool compressed;
+};
+
+inline std::optional<StandaloneRom> SelectStandaloneRom(std::span<const Member> members) {
+    std::optional<StandaloneRom> result;
+    for (const auto& member : members) {
+        if (member.name == "metadata") {
+            continue;
+        }
+        std::string name = member.name;
+        for (char& c : name) {
+            if (c >= 'A' && c <= 'Z') {
+                c = static_cast<char>(c + ('a' - 'A'));
+            }
+        }
+        const bool ncsd = name.ends_with(".cci") || name.ends_with(".3ds") ||
+                          name.ends_with(".zcci");
+        const bool ncch = name.ends_with(".cxi") || name.ends_with(".app") ||
+                          name.ends_with(".zcxi");
+        if (result || (!ncsd && !ncch) || member.size == 0) {
+            return std::nullopt;
+        }
+        result = StandaloneRom{member.name, ncsd,
+                               name.ends_with(".zcci") || name.ends_with(".zcxi")};
+    }
+    return result;
+}
+
 inline bool IsZero(const Block& block) {
     return std::ranges::all_of(block, [](auto byte) { return byte == 0; });
 }
