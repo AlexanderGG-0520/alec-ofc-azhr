@@ -2,6 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
 #include "common/logging/log.h"
 #include "core/core.h"
 #include "core/hle/kernel/process.h"
@@ -84,8 +85,8 @@ void RPCServer::HandleWriteMemory(Packet& packet, u32 address, std::span<const u
 void RPCServer::HandleProcessList(Packet& packet, u32 start_index, u32 max_amount) {
     const auto process_list = system.Kernel().GetProcessList();
     const u32 start = std::min(start_index, static_cast<u32>(process_list.size()));
-    const u32 end = std::min(start + max_amount, static_cast<u32>(process_list.size()));
-    const u32 count = std::min(end - start, MAX_PROCESSES_IN_LIST);
+    const u32 remaining = static_cast<u32>(process_list.size()) - start;
+    const u32 count = std::min({remaining, max_amount, MAX_PROCESSES_IN_LIST});
 
     u8* out_data = packet.GetPacketData().data();
     u32 written_bytes = 0;
@@ -139,7 +140,8 @@ bool RPCServer::ValidatePacket(const PacketHeader& packet_header) {
     if (IsSaveStatePacket(packet_header.packet_type)) {
         return IsValidSaveStateRequest(packet_header);
     }
-    if (packet_header.version <= CURRENT_VERSION) {
+    if (packet_header.version <= CURRENT_VERSION &&
+        packet_header.packet_size <= MAX_PACKET_DATA_SIZE) {
         switch (packet_header.packet_type) {
         case PacketType::ReadMemory:
         case PacketType::WriteMemory:
@@ -175,7 +177,8 @@ void RPCServer::HandleSingleRequest(std::unique_ptr<Packet> request_packet) {
             }
             break;
         case PacketType::WriteMemory:
-            if (arg2 > 0 && arg2 <= MAX_PACKET_DATA_SIZE - (sizeof(u32) * 2)) {
+            if (arg2 > 0 &&
+                arg2 <= request_packet->GetPacketDataSize() - sizeof(u32) * 2) {
                 const auto data = packet_data.subspan(sizeof(u32) * 2, arg2);
                 HandleWriteMemory(*request_packet, arg1, data);
                 success = true;

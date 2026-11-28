@@ -136,6 +136,9 @@ std::unique_ptr<FileUtil::IOFileBase> NCCHContainer::AutoOpenNCCHNCSD(const std:
 std::unique_ptr<FileUtil::IOFileBase> NCCHContainer::AutoOpenNCCHNCSD(
     FileUtil::IOFileBase* in_file) {
     auto has_ncch_magic = [](FileUtil::IOFileBase* file) {
+        if (!file || !file->IsOpen() || !file->IsGood()) {
+            return false;
+        }
         u32 magic = 0;
         if (file->ReadAtArray<u32>(&magic, 1, 0x100) == sizeof(magic)) {
             return FileUtil::MakeMagic('N', 'C', 'S', 'D') == magic ||
