@@ -259,3 +259,17 @@ TEST_CASE("CIA installation bundle shape accepts only nonempty CIA members",
                                                          {"update.cia", 1536, 1}}));
     REQUIRE_FALSE(IsCIAInstallBundle(std::vector<Member>{{"nested.bcia", 512, 1}}));
 }
+
+
+TEST_CASE("Bundle creation classification chooses exactly one outer format", "[common][tar]") {
+    REQUIRE(ClassifyBundle(std::vector<Member>{{"game.3ds", 0, 1},
+                                               {"content-1.zcia", 0, 1}}) == BundleKind::NCSD);
+    REQUIRE(ClassifyBundle(std::vector<Member>{{"game.zcxi", 0, 1}}) == BundleKind::NCCH);
+    REQUIRE(ClassifyBundle(std::vector<Member>{{"content-1.cia", 0, 1},
+                                               {"content-2.zcia", 0, 1}}) == BundleKind::CIA);
+    REQUIRE_FALSE(ClassifyBundle(std::vector<Member>{{"game.cci", 0, 1},
+                                                      {"other.cxi", 0, 1}}));
+    REQUIRE_FALSE(ClassifyBundle(std::vector<Member>{{"nested.bcia", 0, 1}}));
+    REQUIRE_FALSE(ClassifyBundle(std::vector<Member>{{"metadata", 0, 1}}));
+    REQUIRE_FALSE(ClassifyBundle(std::vector<Member>{{"game.cci", 0, 0}}));
+}
