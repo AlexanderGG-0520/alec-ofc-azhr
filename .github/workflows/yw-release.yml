@@ -158,6 +158,7 @@ jobs:
         if: steps.local_ccache.outputs['cache-hit'] == ''
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: bash .github/scripts/find-cross-release-ccache.sh yw-ccache-v1-windows-msys2
       - name: Download cross-release compiler cache
         if: steps.release_ccache.outputs.run_id != ''
