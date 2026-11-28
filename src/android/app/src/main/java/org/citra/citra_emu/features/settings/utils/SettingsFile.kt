@@ -1,16 +1,14 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.utils
 
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
-import java.io.BufferedReader
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.io.InputStreamReader
 import java.util.TreeMap
 import org.citra.citra_emu.CitraApplication
 import org.citra.citra_emu.R
@@ -20,7 +18,10 @@ import org.citra.citra_emu.features.settings.model.FloatSetting
 import org.citra.citra_emu.features.settings.model.IntListSetting
 import org.citra.citra_emu.features.settings.model.IntSetting
 import org.citra.citra_emu.features.settings.model.ScaledFloatSetting
+import org.citra.citra_emu.features.settings.model.SettingDescriptor
 import org.citra.citra_emu.features.settings.model.SettingSection
+import org.citra.citra_emu.features.settings.model.SettingValueParser
+import org.citra.citra_emu.features.settings.model.SettingValues
 import org.citra.citra_emu.features.settings.model.Settings.SettingsSectionMap
 import org.citra.citra_emu.features.settings.model.StringSetting
 import org.citra.citra_emu.features.settings.ui.SettingsActivityView
@@ -36,6 +37,60 @@ object SettingsFile {
     const val FILE_NAME_CONFIG = "config"
 
     private var sectionsMap = BiMap<String?, String?>()
+
+    // Transitional bridge: the old UI still reads mutable enum properties.
+    // Parsing takes place in an isolated typed value store before those properties
+    // are updated. Later stages can migrate the UI to the store itself.
+    private class LegacyBinding<T : Any>(
+        val descriptor: SettingDescriptor<T>,
+        val setting: AbstractSetting,
+        val applyValue: (T) -> Unit
+    ) {
+        fun parse(values: SettingValues, raw: String): Boolean =
+            values.readGlobal(descriptor, raw)
+
+        fun apply(values: SettingValues, section: SettingSection) {
+            applyValue(values.getGlobal(descriptor))
+            section.putSetting(setting)
+        }
+    }
+
+    private fun <T : Any> bind(
+        setting: AbstractSetting,
+        defaultValue: T,
+        parse: (String) -> T?,
+        apply: (T) -> Unit
+    ): LegacyBinding<T> = LegacyBinding(
+        SettingDescriptor(requireNotNull(setting.key), requireNotNull(setting.section), defaultValue, parse),
+        setting,
+        apply
+    )
+
+    // Preserve the legacy lookup order, including keys represented by more than
+    // one enum. Do not silently drop fork-specific descriptors from the registry.
+    private val bindings: List<LegacyBinding<*>> by lazy {
+        BooleanSetting.values().map { setting ->
+            bind(setting, setting.defaultValue, SettingValueParser::boolean) { setting.boolean = it }
+        } + IntSetting.values().map { setting ->
+            bind(setting, setting.defaultValue, SettingValueParser::integer) { setting.int = it }
+        } + ScaledFloatSetting.values().map { setting ->
+            bind(
+                setting,
+                setting.defaultValue,
+                { raw -> SettingValueParser.float(raw)?.takeIf { (it * setting.scale).isFinite() } }
+            ) { setting.float = it * setting.scale }
+        } + FloatSetting.values().map { setting ->
+            bind(setting, setting.defaultValue, SettingValueParser::float) { setting.float = it }
+        } + StringSetting.values().map { setting ->
+            bind(setting, setting.defaultValue, { raw -> raw }) { setting.string = it }
+        } + IntListSetting.values().map { setting ->
+            bind(
+                setting,
+                setting.defaultValue,
+                { raw -> SettingValueParser.intList(raw, setting.canBeEmpty) }
+            ) { setting.list = it }
+        }
+    }
 
     /**
      * Reads a given .ini file from disk and returns it as a HashMap of Settings, themselves
@@ -53,38 +108,45 @@ object SettingsFile {
         view: SettingsActivityView?
     ): HashMap<String, SettingSection?> {
         val sections: HashMap<String, SettingSection?> = SettingsSectionMap()
-        var reader: BufferedReader? = null
+        val values = SettingValues()
+        val pending = mutableListOf<Pair<SettingSection, LegacyBinding<*>>>()
         try {
             val context: Context = CitraApplication.appContext
             val inputStream = context.contentResolver.openInputStream(ini.uri)
-            reader = BufferedReader(InputStreamReader(inputStream))
-            var current: SettingSection? = null
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                if (line!!.startsWith("[") && line!!.endsWith("]")) {
-                    current = sectionFromLine(line!!, isCustomGame)
-                    sections[current.name] = current
-                } else if (current != null) {
-                    val setting = settingFromLine(line!!)
-                    if (setting != null) {
-                        current.putSetting(setting)
+                ?: throw FileNotFoundException("No input stream for settings")
+            inputStream.bufferedReader().use { reader ->
+                var current: SettingSection? = null
+                reader.forEachLine { rawLine ->
+                    val line = rawLine.trim()
+                    if (line.startsWith("[") && line.endsWith("]")) {
+                        val section = sectionFromLine(line, isCustomGame)
+                        current = sections[section.name] ?: section
+                        // SettingsSectionMap creates missing entries on access; use
+                        // the actual stored section so repeated headers merge.
+                        sections[section.name] = current
+                    } else {
+                        val section = current ?: return@forEachLine
+                        val (key, rawValue) = SettingValueParser.entry(line) ?: return@forEachLine
+                        val binding = bindings.firstOrNull { it.descriptor.key == key }
+                            ?: return@forEachLine
+                        if (binding.parse(values, rawValue)) {
+                            pending.add(section to binding)
+                        }
                     }
                 }
             }
         } catch (e: FileNotFoundException) {
             Log.error("[SettingsFile] File not found: " + ini.uri + e.message)
             view?.onSettingsFileNotFound()
+            return SettingsSectionMap()
         } catch (e: IOException) {
             Log.error("[SettingsFile] Error reading from: " + ini.uri + e.message)
             view?.onSettingsFileNotFound()
-        } finally {
-            if (reader != null) {
-                try {
-                    reader.close()
-                } catch (e: IOException) {
-                    Log.error("[SettingsFile] Error closing: " + ini.uri + e.message)
-                }
-            }
+            return SettingsSectionMap()
+        }
+        // Only commit after the complete stream has been read and closed.
+        for ((section, binding) in pending) {
+            binding.apply(values, section)
         }
         return sections
     }
@@ -194,66 +256,6 @@ object SettingsFile {
             sectionName = mapSectionNameToIni(sectionName)
         }
         return SettingSection(sectionName)
-    }
-
-    /**
-     * For a line of text, determines what type of data is being represented, and returns
-     * a Setting object containing this data.
-     *
-     * @param line    The line of text being parsed.
-     * @return A typed Setting containing the key/value contained in the line.
-     */
-    private fun settingFromLine(line: String): AbstractSetting? {
-        val splitLine = line.split("=".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()
-        if (splitLine.size != 2) {
-            return null
-        }
-        val key = splitLine[0].trim { it <= ' ' }
-        val value = splitLine[1].trim { it <= ' ' }
-        if (value.isEmpty()) {
-            return null
-        }
-
-        val booleanSetting = BooleanSetting.from(key)
-        if (booleanSetting != null) {
-            booleanSetting.boolean = value.toBoolean()
-            return booleanSetting
-        }
-
-        val intSetting = IntSetting.from(key)
-        if (intSetting != null) {
-            try {
-                intSetting.int = value.toInt()
-            } catch (e: NumberFormatException) {
-                intSetting.int = if (value.toBoolean()) 1 else 0
-            }
-            return intSetting
-        }
-
-        val scaledFloatSetting = ScaledFloatSetting.from(key)
-        if (scaledFloatSetting != null) {
-            scaledFloatSetting.float = value.toFloat() * scaledFloatSetting.scale
-            return scaledFloatSetting
-        }
-
-        val floatSetting = FloatSetting.from(key)
-        if (floatSetting != null) {
-            floatSetting.float = value.toFloat()
-            return floatSetting
-        }
-
-        val stringSetting = StringSetting.from(key)
-        if (stringSetting != null) {
-            stringSetting.string = value
-            return stringSetting
-        }
-
-        val intListSetting = IntListSetting.from(key)
-        if (intListSetting != null) {
-            intListSetting.list = value.split(", ").map { it.toInt() }
-        }
-
-        return null
     }
 
     /**
