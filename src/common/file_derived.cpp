@@ -1,6 +1,6 @@
 // Copyright 2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #include <cryptopp/aes.h>
 #include <cryptopp/modes.h>
@@ -84,11 +84,15 @@ bool SubIOFile::IsReplaceOpenMode(const char* openmode) {
 }
 
 bool SubIOFile::Open() {
-    if (!Child()->IsOpen()) {
+    if (!Child() || !Child()->IsOpen()) {
         m_good = false;
         return false;
     }
-    if (Child()->GetSize() < m_sub_file_offset + m_sub_file_capacity) {
+    const u64 child_size = Child()->GetSize();
+    if (m_sub_file_offset > child_size || m_sub_file_capacity > child_size - m_sub_file_offset ||
+        m_sub_file_offset > static_cast<u64>(std::numeric_limits<s64>::max()) ||
+        m_sub_file_capacity > static_cast<u64>(std::numeric_limits<s64>::max()) - m_sub_file_offset ||
+        m_sub_file_size > m_sub_file_capacity) {
         // Child file isn't large enough to contain the requested fragment.
         m_good = false;
         return false;
@@ -172,14 +176,19 @@ void SubIOFile::Clear() {
 
 std::unique_ptr<IOFileBase> SubIOFile::OpenCopy() const {
     std::unique_ptr<SubIOFile> ret = std::make_unique<SubIOFile>();
-    ret->Child() = std::move(Child()->OpenCopy());
-
-    ret->m_sub_file_capacity = m_sub_file_capacity;
-    ret->m_sub_file_offset = m_sub_file_offset;
-    ret->m_sub_file_size = m_sub_file_size;
-    ret->Open();
-
+    CopyTo(*ret);
     return ret;
+}
+
+void SubIOFile::CopyTo(SubIOFile& target) const {
+    target.Child() = Child() ? Child()->OpenCopy() : nullptr;
+    if (!target.Child()) {
+        target.Child() = std::make_unique<NullIOFile>();
+    }
+    target.m_sub_file_capacity = m_sub_file_capacity;
+    target.m_sub_file_offset = m_sub_file_offset;
+    target.m_sub_file_size = m_sub_file_size;
+    target.Open();
 }
 
 std::size_t SubIOFile::BytesRemaining() const {
