@@ -137,8 +137,12 @@ ResultVal<std::unique_ptr<FileBackend>> NCCHArchive::OpenFile(const Path& path, 
                     return ResultNotFound;
                 }
                 bundled_dlc = true;
-            } else if (openfile_path.content_index == 0 &&
-                       am->GetBootBundleUpdateMetadata(media_type, title_id)) {
+            } else if (am->GetBootBundleUpdateMetadata(media_type, title_id)) {
+                // Stage 3c exposes only content zero for the selected update.
+                // Never combine it with another installed version's extra content.
+                if (openfile_path.content_index != 0) {
+                    return ResultNotFound;
+                }
                 bundled_content = am->OpenBootBundleUpdate(media_type, title_id, 0);
                 if (!bundled_content || !bundled_content->IsOpen() ||
                     !bundled_content->IsGood()) {
