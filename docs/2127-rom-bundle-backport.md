@@ -164,3 +164,24 @@ unresolved. DLC payload hashes are still checked on open rather than at
 restore. A failed restore can leave a partially deserialized system under
 the existing error handling; this does not implement transactional savestate
 loading. Synthetic selection tests added, not executed. AI-assisted changes.
+
+
+## Stage 3d-2 — query-only title enumeration and update consistency
+
+GetNumPrograms and GetProgramList now use the same snapshot helper. Keep
+the installed scan list unchanged, then append only the selected SDMC
+update with verified metadata/rights and selected DLC with at least one
+owned present content. Preserve installed ordering, suppress duplicate
+IDs, and cap list writes by actual mapped-buffer capacity. No changes to
+ticket enumeration, persistent installation/deletion or remote Artic
+queries. Bundle update rights queries now explicitly deny unsupported
+indices instead of applying the legacy missing-ticket fallback. Product
+code reads use the selected verified update rather than an installed
+fallback. FS refuses nonzero indices for the selected update rather than
+mixing content from another installed version.
+
+Enumeration represents a metadata/rights snapshot, not verification of
+every payload or a stable transaction across separate IPC calls. Extra
+update content remains unsupported. Existing installed-only AM semantics,
+DLC precedence and savestate limitations remain. Real IPC and archive
+fixtures and full builds still require validation. AI-assisted changes.

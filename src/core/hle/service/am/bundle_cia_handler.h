@@ -4,12 +4,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 #include "common/common_types.h"
+#include "common/swap.h"
 #include "core/file_sys/cia_container.h"
 
 namespace Service::FS {
@@ -60,6 +62,15 @@ constexpr bool CanOpenBundleDLC(u64 selected_title, u64 requested_title, u32 ind
     return IsBundleDLC(selected_title) && selected_title == requested_title && index <= 0xFFFF;
 }
 
+// Merge only already-selected dependency IDs into a temporary guest-facing
+// list. Preserve installed ordering and never add zero or unrelated categories.
+inline void AppendBootBundleTitle(std::vector<u64_le>& titles, u64 title_id) {
+    if ((IsBundleUpdate(title_id) || IsBundleDLC(title_id)) &&
+        std::find(titles.begin(), titles.end(), static_cast<u64_le>(title_id)) == titles.end()) {
+        titles.push_back(title_id);
+    }
+}
+
 // Session-local parsed dependency catalog. Registration does NOT confer rights.
 // Do not wire these lookups to guest services until authorization is implemented.
 class BundleCIAHandler {
@@ -70,6 +81,7 @@ public:
     // Boot-only update access. Requires a common signed ticket, signed TMD,
     // content rights, and a matching SHA-256 digest. Never grants DLC rights.
     std::unique_ptr<FileUtil::IOFileBase> OpenVerifiedUpdate(u64 title_id);
+    bool HasVerifiedUpdateRights(u64 title_id, u32 index);
     std::optional<std::vector<BundleDLCContentInfo>> GetVerifiedDLCContents(u64 title_id);
     std::unique_ptr<FileUtil::IOFileBase> OpenVerifiedDLC(u64 title_id, u32 index);
 

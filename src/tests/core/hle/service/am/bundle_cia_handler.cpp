@@ -96,3 +96,28 @@ TEST_CASE("Retained bundle selection cannot change base title or category", "[co
     REQUIRE_FALSE(IsValidBootBundleSelection(base, update, 0x0004008C00123500));
     REQUIRE_FALSE(IsValidBootBundleSelection(0x0004001000123400, update, dlc));
 }
+
+
+TEST_CASE("Boot bundle enumeration preserves installed ordering and avoids duplicates",
+          "[core][am][tar]") {
+    constexpr u64 base = 0x0004000000123400;
+    constexpr u64 update = 0x0004000E00123400;
+    constexpr u64 dlc = 0x0004008C00123400;
+    std::vector<u64_le> titles{base, update};
+    AppendBootBundleTitle(titles, 0);
+    AppendBootBundleTitle(titles, base);
+    AppendBootBundleTitle(titles, update);
+    AppendBootBundleTitle(titles, dlc);
+    AppendBootBundleTitle(titles, dlc);
+    REQUIRE(titles.size() == 3);
+    REQUIRE(titles[0] == base);
+    REQUIRE(titles[1] == update);
+    REQUIRE(titles[2] == dlc);
+}
+
+TEST_CASE("Absent bundled updates never confer rights", "[core][am][tar]") {
+    BundleCIAHandler handler;
+    REQUIRE_FALSE(handler.HasVerifiedUpdateRights(0x0004000E00123400, 0));
+    REQUIRE_FALSE(handler.HasVerifiedUpdateRights(0x0004000E00123400, 1));
+    REQUIRE_FALSE(handler.HasVerifiedUpdateRights(0x0004008C00123400, 0));
+}
