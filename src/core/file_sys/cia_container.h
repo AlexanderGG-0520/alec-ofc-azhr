@@ -82,6 +82,7 @@ public:
     Loader::ResultStatus LoadBundleMember(std::unique_ptr<FileUtil::IOFileBase> file,
                                           bool compressed);
     // Uses the actual TMD content index, not its position in the chunk table.
+    bool HasBundleContent(u16 index) const;
     std::unique_ptr<FileUtil::IOFileBase> OpenBundleContent(u16 index) const;
 
     // Load parts of CIAs (for CIAs streamed in)
