@@ -116,13 +116,29 @@ ResultVal<std::unique_ptr<FileBackend>> NCCHArchive::OpenFile(const Path& path, 
         }
     }
 
-    // Only the update actually selected by the running loader can be read from
-    // the bundle. Never redirect install paths, NAND or arbitrary DLC requests.
+    // Route only the selected update and the current application's verified DLC.
+    // Never redirect install paths or NAND requests.
     std::unique_ptr<FileUtil::IOFileBase> bundled_content;
+    bool bundled_dlc = false;
     if (media_type == Service::FS::MediaType::SDMC) {
         if (auto am = Service::AM::GetModule(Core::System::GetInstance())) {
-            if (openfile_path.content_index == 0 &&
-                am->GetBootBundleUpdateMetadata(media_type, title_id)) {
+            if (am->GetBootBundleDLCContents(media_type, title_id)) {
+                if (openfile_path.filepath_type != NCCHFilePathType::RomFS) {
+                    return ResultNotFound;
+                }
+                bundled_content = am->OpenBootBundleDLC(media_type, title_id,
+                                                       openfile_path.content_index);
+                if (!bundled_content || !bundled_content->IsOpen() || !bundled_content->IsGood()) {
+                    return ResultNotFound;
+                }
+                u32_le magic{};
+                if (bundled_content->ReadAtBytes(&magic, sizeof(magic), 0x100) != sizeof(magic) ||
+                    magic != FileUtil::MakeMagic('N', 'C', 'C', 'H')) {
+                    return ResultNotFound;
+                }
+                bundled_dlc = true;
+            } else if (openfile_path.content_index == 0 &&
+                       am->GetBootBundleUpdateMetadata(media_type, title_id)) {
                 bundled_content = am->OpenBootBundleUpdate(media_type, title_id, 0);
                 if (!bundled_content || !bundled_content->IsOpen() ||
                     !bundled_content->IsGood()) {
@@ -136,6 +152,16 @@ ResultVal<std::unique_ptr<FileBackend>> NCCHArchive::OpenFile(const Path& path, 
                                   bundled_content->IsGood()
                               ? NCCHContainer(std::move(bundled_content), file_path)
                               : NCCHContainer(file_path, 0, openfile_path.content_index);
+
+    if (bundled_dlc) {
+        u64_le program_id{};
+        const u64 base_id = 0x0004000000000000ULL | (title_id & 0xFFFFFFFFULL);
+        if (ncch_container.ReadProgramId(program_id) != Loader::ResultStatus::Success ||
+            (program_id != title_id && program_id != base_id) ||
+            ncch_container.ncch_header.is_executable || !ncch_container.ncch_header.is_data) {
+            return ResultNotFound;
+        }
+    }
 
     Loader::ResultStatus result;
     std::unique_ptr<FileBackend> file;

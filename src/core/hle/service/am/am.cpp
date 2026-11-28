@@ -1977,6 +1977,29 @@ void Module::Interface::FindDLCContentInfos(Kernel::HLERequestContext& ctx) {
                     return 0;
                 }
 
+                if (const auto bundle = am->GetBootBundleDLCContents(
+                        async_data->media_type, async_data->title_id)) {
+                    for (const u16 index : async_data->content_requested) {
+                        const auto it = std::find_if(bundle->begin(), bundle->end(),
+                            [index](const auto& info) { return info.index == index; });
+                        if (it == bundle->end()) {
+                            async_data->res = Result(0xFFFFFFFF);
+                            return 0;
+                        }
+                        ContentInfo info{};
+                        info.index = it->index;
+                        info.type = it->type;
+                        info.content_id = it->id;
+                        info.size = it->size;
+                        info.ownership = it->owned ? OWNERSHIP_OWNED : 0;
+                        if (it->present && !async_data->pending_indices.contains(it->index)) {
+                            info.ownership |= OWNERSHIP_DOWNLOADED;
+                        }
+                        async_data->out_vec.push_back(info);
+                    }
+                    return 0;
+                }
+
                 std::string tmd_path =
                     GetTitleMetadataPath(async_data->media_type, async_data->title_id);
 
@@ -2145,6 +2168,29 @@ void Module::Interface::ListDLCContentInfos(Kernel::HLERequestContext& ctx) {
                     return 0;
                 }
 
+                if (const auto bundle = am->GetBootBundleDLCContents(
+                        async_data->media_type, async_data->title_id)) {
+                    for (const auto& entry : *bundle) {
+                        if (entry.index < async_data->start_index) {
+                            continue;
+                        }
+                        if (async_data->out_vec.size() >= async_data->content_count) {
+                            break;
+                        }
+                        ContentInfo info{};
+                        info.index = entry.index;
+                        info.type = entry.type;
+                        info.content_id = entry.id;
+                        info.size = entry.size;
+                        info.ownership = entry.owned ? OWNERSHIP_OWNED : 0;
+                        if (entry.present && !async_data->pending_indices.contains(entry.index)) {
+                            info.ownership |= OWNERSHIP_DOWNLOADED;
+                        }
+                        async_data->out_vec.push_back(info);
+                    }
+                    return 0;
+                }
+
                 std::string tmd_path =
                     GetTitleMetadataPath(async_data->media_type, async_data->title_id);
 
@@ -2308,15 +2354,67 @@ void Module::Interface::GetProgramList(Kernel::HLERequestContext& ctx) {
     }
 }
 
-void Module::SetBootBundleUpdate(std::shared_ptr<BundleCIAHandler> catalog, u64 title_id) {
+void Module::SetBootBundleUpdate(std::shared_ptr<BundleCIAHandler> catalog, u64 title_id,
+                                 u64 dlc_title_id) {
     std::scoped_lock lock(boot_bundle_mutex);
     boot_bundle_catalog.reset();
     boot_bundle_title_id = 0;
-    if (catalog && IsBundleUpdate(title_id) &&
-        catalog->HasContent(title_id, FS::MediaType::SDMC, 0)) {
-        boot_bundle_catalog = std::move(catalog);
+    boot_bundle_dlc_id = 0;
+    if (!catalog) {
+        return;
+    }
+    if (IsBundleUpdate(title_id) && catalog->HasContent(title_id, FS::MediaType::SDMC, 0)) {
         boot_bundle_title_id = title_id;
     }
+    if (IsBundleDLC(dlc_title_id) && catalog->GetVerifiedDLCContents(dlc_title_id)) {
+        boot_bundle_dlc_id = dlc_title_id;
+    }
+    if (boot_bundle_title_id || boot_bundle_dlc_id) {
+        boot_bundle_catalog = std::move(catalog);
+    }
+}
+
+bool Module::UsesBootBundleDLCLocked(FS::MediaType media_type, u64 title_id) const {
+    if (!boot_bundle_catalog || !IsBundleDLC(title_id) || title_id != boot_bundle_dlc_id ||
+        media_type != FS::MediaType::SDMC) {
+        return false;
+    }
+    // Never mix installed and bundled DLC content/metadata for one title.
+    return !FileUtil::Exists(GetTitlePath(media_type, title_id)) &&
+           (!Settings::values.is_new_3ds ||
+            !FileUtil::Exists(GetTitlePath(media_type, title_id | 0x20000000)));
+}
+
+std::optional<std::vector<BundleDLCContentInfo>> Module::GetBootBundleDLCContents(
+    FS::MediaType media_type, u64 title_id) {
+    std::scoped_lock lock(boot_bundle_mutex);
+    if (!UsesBootBundleDLCLocked(media_type, title_id)) {
+        return std::nullopt;
+    }
+    // A failed re-verification must not select the legacy missing-ticket path.
+    return boot_bundle_catalog->GetVerifiedDLCContents(title_id)
+        .value_or(std::vector<BundleDLCContentInfo>{});
+}
+
+std::optional<FileSys::TitleMetadata> Module::GetBootBundleDLCMetadata(
+    FS::MediaType media_type, u64 title_id) {
+    std::scoped_lock lock(boot_bundle_mutex);
+    if (!UsesBootBundleDLCLocked(media_type, title_id) ||
+        !boot_bundle_catalog->GetVerifiedDLCContents(title_id)) {
+        return std::nullopt;
+    }
+    const auto* tmd = boot_bundle_catalog->GetTitleMetadata(title_id, media_type);
+    return tmd ? std::optional<FileSys::TitleMetadata>{*tmd} : std::nullopt;
+}
+
+std::unique_ptr<FileUtil::IOFileBase> Module::OpenBootBundleDLC(
+    FS::MediaType media_type, u64 title_id, u32 content_index) {
+    std::scoped_lock lock(boot_bundle_mutex);
+    if (UsesBootBundleDLCLocked(media_type, title_id) &&
+        CanOpenBundleDLC(boot_bundle_dlc_id, title_id, content_index)) {
+        return boot_bundle_catalog->OpenVerifiedDLC(title_id, content_index);
+    }
+    return std::make_unique<FileUtil::NullIOFile>();
 }
 
 std::optional<FileSys::TitleMetadata> Module::GetBootBundleUpdateMetadata(
@@ -2399,6 +2497,9 @@ Result GetTitleInfoFromList(Core::System& system, std::span<const u64> title_id_
             std::optional<FileSys::TitleMetadata> bundle_tmd;
             if (auto module = GetModule(system)) {
                 bundle_tmd = module->GetBootBundleUpdateMetadata(media_type, title_id_list[i]);
+                if (!bundle_tmd) {
+                    bundle_tmd = module->GetBootBundleDLCMetadata(media_type, title_id_list[i]);
+                }
             }
             FileSys::TitleMetadata tmd;
             if (bundle_tmd) {
@@ -3094,6 +3195,11 @@ void Module::Interface::GetDLCContentInfoCount(Kernel::HLERequestContext& ctx) {
         IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
         rb.Push(ResultSuccess); // No error
 
+        if (const auto bundle = am->GetBootBundleDLCContents(media_type, title_id)) {
+            rb.Push<u32>(static_cast<u32>(bundle->size()));
+            return;
+        }
+
         std::string tmd_path = GetTitleMetadataPath(media_type, title_id);
 
         FileSys::TitleMetadata tmd;
@@ -3581,6 +3687,17 @@ void Module::Interface::CheckContentRights(Kernel::HLERequestContext& ctx) {
     u64 tid = rp.Pop<u64>();
     u16 content_index = rp.Pop<u16>();
 
+    if (const auto bundle = am->GetBootBundleDLCContents(FS::MediaType::SDMC, tid)) {
+        const bool owned = std::any_of(bundle->begin(), bundle->end(),
+            [content_index](const auto& entry) {
+                return entry.index == content_index && entry.owned;
+            });
+        IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
+        rb.Push(ResultSuccess);
+        rb.Push(owned);
+        return;
+    }
+
     bool has_ticket = false;
     FileSys::Ticket ticket;
     std::scoped_lock lock(am->am_lists_mutex);
@@ -3603,6 +3720,17 @@ void Module::Interface::CheckContentRightsIgnorePlatform(Kernel::HLERequestConte
     IPC::RequestParser rp(ctx);
     u64 tid = rp.Pop<u64>();
     u16 content_index = rp.Pop<u16>();
+
+    if (const auto bundle = am->GetBootBundleDLCContents(FS::MediaType::SDMC, tid)) {
+        const bool owned = std::any_of(bundle->begin(), bundle->end(),
+            [content_index](const auto& entry) {
+                return entry.index == content_index && entry.owned;
+            });
+        IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
+        rb.Push(ResultSuccess);
+        rb.Push(owned);
+        return;
+    }
 
     bool has_ticket = false;
     FileSys::Ticket ticket;
