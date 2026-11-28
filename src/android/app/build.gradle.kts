@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 import android.databinding.tool.ext.capitalizeUS
 import de.undercouch.gradle.tasks.download.Download
@@ -25,6 +25,7 @@ val releaseVersionCode = computeReleaseVersionCode()
 val abiFilter = listOf("arm64-v8a", "x86_64")
 
 val downloadedJniLibsPath = "${layout.buildDirectory.get().asFile.path}/downloadedJniLibs"
+val projectLicenseAssets = layout.buildDirectory.dir("generated/projectLicenseAssets")
 
 android {
     namespace = "org.citra.citra_emu"
@@ -196,6 +197,7 @@ android {
         named("main") {
             // Set up path for downloaded native libraries
             jniLibs.srcDir(downloadedJniLibsPath)
+            assets.srcDir(projectLicenseAssets)
         }
     }
 }
@@ -243,8 +245,19 @@ val unzipVulkanValidationLayers = tasks.register<Copy>("unzipVulkanValidationLay
     into(downloadedJniLibsPath)
 }
 
+// Include the canonical license texts in all APKs and app bundles.
+val copyProjectLicenses = tasks.register<Sync>("copyProjectLicenses") {
+    from(file("../../../LICENSE")) {
+        rename { "GPL-3.0.txt" }
+    }
+    from(file("../../../license.txt")) {
+        rename { "GPL-2.0.txt" }
+    }
+    into(projectLicenseAssets.map { it.dir("licenses") })
+}
+
 tasks.named("preBuild") {
-    dependsOn(unzipVulkanValidationLayers)
+    dependsOn(unzipVulkanValidationLayers, copyProjectLicenses)
 }
 
 ktlint {

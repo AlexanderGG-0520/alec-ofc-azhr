@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc='Unofficial Azahar YW compatibility fork (development branch)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/AlexanderGG-0520/alec-ofc-azhr'
-license=('GPL-2.0-or-later')
+license=('GPL-3.0-or-later')
 depends=(
   alsa-lib
   ffmpeg
@@ -88,6 +88,8 @@ package() {
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/azahar-yw.svg"
   install -Dm644 dist/azahar.png \
     "$pkgdir/usr/share/icons/hicolor/512x512/apps/azahar-yw.png"
+  install -Dm644 LICENSE \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 license.txt \
     "$pkgdir/usr/share/licenses/$pkgname/license.txt"
 }

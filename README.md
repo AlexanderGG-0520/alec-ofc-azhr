@@ -107,7 +107,7 @@ Azaharの通常のビルド依存関係（CMake・Ninja・Qt 6開発パッケー
 
 **ChatGPT / OpenAI Codex** を調査、実装補助、レビュー、文書作成に利用しています。実行時の検証・採否はメンテナーが担います。公式Azaharへの採用・承認を意味しません。
 
-ライセンスと著作権表記は[`license.txt`](license.txt)および各ソースを参照してください。ゲームROM、ファームウェア、暗号鍵、Level256プラグイン・認証情報等は配布していません。
+この開発ブランチは GNU GPL version 3 or any later version（GPL-3.0-or-later）で配布します。ライセンス原文は[`LICENSE`](LICENSE)を参照してください。既存のGPLv2+のソースに対するライセンス表示と[`license.txt`](license.txt)（GPLv2原文および既存のアイコン表示）、第三者の著作権・ライセンス表示は維持します。過去のリリースのライセンスは変更しません。ゲームROM、ファームウェア、暗号鍵、Level256プラグイン・認証情報等は配布していません。
 
 ---
 
@@ -137,4 +137,4 @@ Azaharの通常のビルド依存関係（CMake・Ninja・Qt 6開発パッケー
 
 Use separate console identities and join the same multiplayer room for YW2 local play. For experimental StreetPass, both peers need games running and StreetPass configured. **Always back up your saves, NAND, SDMC and user data.** Build success alone is not proof of game compatibility, including for Level256 and Pretendo.
 
-This is an independently maintained, AI-assisted project with maintainer review and targeted runtime verification. See [`license.txt`](license.txt) for licensing details.
+This is an independently maintained, AI-assisted project with maintainer review and targeted runtime verification. This development branch is distributed under the GNU GPL version 3 or any later version (GPL-3.0-or-later); see [`LICENSE`](LICENSE). Existing GPLv2+ source notices and the original [`license.txt`](license.txt), including its icon notices, are retained, as are third-party license and copyright notices. Previously published releases retain their original licensing.

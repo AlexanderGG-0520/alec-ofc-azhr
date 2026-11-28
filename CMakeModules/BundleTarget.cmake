@@ -93,6 +93,10 @@ if (BUNDLE_TARGET_EXECUTE)
                 message(FATAL_ERROR "macdeployqt failed: ${macdeployqt_result}")
             endif()
 
+            # Include both license texts inside the app before signing (also retained in universal builds).
+            file(COPY "${SOURCE_PATH}/LICENSE" "${SOURCE_PATH}/license.txt"
+                 DESTINATION "${executable_path}/Contents/Resources")
+
             # Bundling libraries can rewrite path information and break code signatures of system libraries.
             # Perform an ad-hoc re-signing on the whole app bundle to fix this.
             execute_process(COMMAND codesign --deep -fs - "${executable_path}"
@@ -135,6 +139,10 @@ if (BUNDLE_TARGET_EXECUTE)
         if (NOT linuxdeploy_appdir_result EQUAL "0")
             message(FATAL_ERROR "linuxdeploy failed to create AppDir w/ exit code ${linuxdeploy_appdir_result}:\n${linuxdeploy_appdir_error}")
         endif()
+
+        # Keep license texts inside the AppImage, including individually packed targets.
+        file(COPY "${source_path}/LICENSE" "${source_path}/license.txt"
+             DESTINATION "${appdir_path}/usr/share/licenses/azahar")
 
         message(STATUS "Creating AppImage for executable ${executable_path}")
         execute_process(COMMAND ${CMAKE_COMMAND} -E env
@@ -270,6 +278,14 @@ else()
             TARGET bundle
             COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bundle/"
             POST_BUILD)
+        if (WIN32)
+            add_custom_command(
+                TARGET bundle
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/license.txt"
+                    "${CMAKE_BINARY_DIR}/bundle/"
+                POST_BUILD)
+        endif()
         add_custom_command(
             TARGET bundle
             COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/dist/scripting" "${CMAKE_BINARY_DIR}/bundle/scripting"
