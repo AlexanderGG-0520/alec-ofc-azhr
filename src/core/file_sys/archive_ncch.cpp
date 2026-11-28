@@ -121,8 +121,15 @@ ResultVal<std::unique_ptr<FileBackend>> NCCHArchive::OpenFile(const Path& path, 
     std::unique_ptr<FileUtil::IOFileBase> bundled_content;
     if (media_type == Service::FS::MediaType::SDMC) {
         if (auto am = Service::AM::GetModule(Core::System::GetInstance())) {
-            bundled_content = am->OpenBootBundleUpdate(media_type, title_id,
-                                                       openfile_path.content_index);
+            if (openfile_path.content_index == 0 &&
+                am->GetBootBundleUpdateMetadata(media_type, title_id)) {
+                bundled_content = am->OpenBootBundleUpdate(media_type, title_id, 0);
+                if (!bundled_content || !bundled_content->IsOpen() ||
+                    !bundled_content->IsGood()) {
+                    // Do not silently switch to a different update after verification fails.
+                    return ResultNotFound;
+                }
+            }
         }
     }
     auto ncch_container = bundled_content && bundled_content->IsOpen() &&
