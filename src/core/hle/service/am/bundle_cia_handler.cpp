@@ -18,6 +18,12 @@
 
 namespace Service::AM {
 
+bool IsBootBundleUpdateRequest(u64 selected_title, u64 requested_title,
+                               FS::MediaType media_type, u32 content_index) {
+    return IsBundleUpdate(selected_title) && selected_title == requested_title &&
+           media_type == FS::MediaType::SDMC && content_index == 0;
+}
+
 bool BundleCIAHandler::RegisterBundle(const std::string& filename, u64 base_title_id) {
     Clear();
     if ((base_title_id >> 32) != 0x00040000) {
