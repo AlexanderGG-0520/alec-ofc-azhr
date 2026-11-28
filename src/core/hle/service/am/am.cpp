@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <cryptopp/aes.h>
 #include <cryptopp/modes.h>
@@ -19,6 +20,7 @@
 #include "common/hacks/hack_manager.h"
 #include "common/logging/log.h"
 #include "common/string_util.h"
+#include "common/tar_file.h"
 #include "common/zstd_compression.h"
 #include "core/core.h"
 #include "core/file_sys/certificate.h"
@@ -1361,6 +1363,141 @@ void ContentFile::Cancel(FS::MediaType media_type, u64 title_id) {
     FileUtil::Delete(path);
 }
 
+bool IsCIAInstallBundlePath(const std::string& path) {
+    std::string extension;
+    Common::SplitPath(path, nullptr, nullptr, &extension);
+    return Common::ToLower(extension) == ".bcia";
+}
+
+namespace {
+struct PreparedBundleCIA {
+    std::string name;
+    u64 title_id;
+    std::unique_ptr<FileUtil::IOFileBase> stream;
+};
+
+// Complete structural preflight before writing any title. The existing CIA
+// writer uses positional indices, so sparse or partial CIAs are not accepted.
+InstallStatus PrepareInstallBundle(const std::string& path,
+                                   std::vector<PreparedBundleCIA>& prepared,
+                                   std::size_t& total_size) {
+    auto archive = FileUtil::TarArchive::OpenTarArchive(path);
+    if (!archive || !FileUtil::TarDetail::IsCIAInstallBundle(archive->GetFileList()) ||
+        !FileUtil::TarDetail::ValidatePortableNames(archive->GetFileList())) {
+        return InstallStatus::ErrorInvalid;
+    }
+    std::set<u64> titles;
+    for (const auto& member : archive->GetFileList()) {
+        if (member.name == "metadata") {
+            continue;
+        }
+        FileSys::CIAContainer container;
+        const auto result = container.LoadBundleMember(
+            archive->OpenSubFile(member), Common::ToLower(member.name).ends_with(".zcia"));
+        if (result == Loader::ResultStatus::ErrorEncrypted) {
+            return InstallStatus::ErrorEncrypted;
+        }
+        if (result != Loader::ResultStatus::Success ||
+            container.GetContentOffset() > MAX_CIA_PRE_CONTENT_SIZE) {
+            return InstallStatus::ErrorInvalid;
+        }
+        const auto& tmd = container.GetTitleMetadata();
+        const u64 title_id = tmd.GetTitleID();
+        const u64 category = title_id >> 32;
+        // Only ordinary application titles and their update/DLC categories.
+        // No system titles, NAND writes, personalized tickets or duplicate IDs.
+        if ((category != 0x00040000 && category != 0x0004000E && category != 0x0004008C) ||
+            GetTitleMediaType(title_id) != FS::MediaType::SDMC ||
+            !titles.insert(title_id).second || container.GetTicket().GetConsoleID() != 0 ||
+            tmd.GetContentCount() == 0) {
+            return InstallStatus::ErrorInvalid;
+        }
+        for (std::size_t pos = 0; pos < tmd.GetContentCount(); ++pos) {
+            if (pos > 0xFFFF || tmd.GetContentIndexByPosition(pos) != pos ||
+                !container.HasBundleContent(static_cast<u16>(pos))) {
+                return InstallStatus::ErrorInvalid;
+            }
+            auto content = container.OpenBundleContent(static_cast<u16>(pos));
+            NCCH_Header header{};
+            if (!content || !content->IsOpen() || !content->IsGood() ||
+                content->ReadAtBytes(&header, sizeof(header), 0) != sizeof(header) ||
+                header.magic != FileUtil::MakeMagic('N', 'C', 'C', 'H')) {
+                return InstallStatus::ErrorInvalid;
+            }
+            if (!header.no_crypto) {
+                return InstallStatus::ErrorEncrypted;
+            }
+        }
+        auto stream = container.OpenBundleCIA();
+        if (!stream || !stream->IsOpen() || !stream->IsGood() ||
+            stream->GetSize() > std::numeric_limits<std::size_t>::max() - total_size) {
+            return InstallStatus::ErrorInvalid;
+        }
+        total_size += static_cast<std::size_t>(stream->GetSize());
+        prepared.push_back({member.name, title_id, std::move(stream)});
+    }
+    // Install applications before patches and DLC. Preserve original order
+    // within a category; do not silently pick a version for duplicate IDs.
+    std::stable_sort(prepared.begin(), prepared.end(), [](const auto& a, const auto& b) {
+        return (a.title_id >> 32) < (b.title_id >> 32);
+    });
+    return InstallStatus::Success;
+}
+
+InstallStatus InstallCIABundle(const std::string& path,
+                               const std::function<ProgressCallback>& progress) {
+    std::vector<PreparedBundleCIA> prepared;
+    std::size_t total_size = 0;
+    const auto preflight = PrepareInstallBundle(path, prepared, total_size);
+    if (preflight != InstallStatus::Success) {
+        return preflight;
+    }
+    EnsureDefaultCertificates();
+    std::vector<u8> buffer(0x10000);
+    std::size_t completed = 0;
+    for (auto& member : prepared) {
+        // Actual signature, certificate, content hash and NCCH validation
+        // are performed by CIAFile during the bounded streaming install.
+        LOG_INFO(Service_AM, "Installing bundle member {} ({:016X})", member.name,
+                 member.title_id);
+        CIAFile writer(Core::System::GetInstance(), FS::MediaType::SDMC);
+        writer.RequireSignatureChecks();
+        const auto size = static_cast<std::size_t>(member.stream->GetSize());
+        for (std::size_t offset = 0; offset < size;) {
+            const auto count = std::min(buffer.size(), size - offset);
+            if (member.stream->ReadAtBytes(buffer.data(), count, offset) != count) {
+                writer.Cancel();
+                return InstallStatus::ErrorAborted;
+            }
+            const auto result = writer.Write(offset, count, true, false, buffer.data());
+            if (result.Failed() || *result != count) {
+                writer.Cancel();
+                LOG_ERROR(Service_AM, "Bundle installation failed in {}", member.name);
+                return InstallStatus::ErrorAborted;
+            }
+            offset += count;
+            if (progress) {
+                progress(completed + offset, total_size);
+            }
+        }
+        if (!writer.Close()) {
+            return InstallStatus::ErrorAborted;
+        }
+        const auto& results = writer.GetInstallResults();
+        if (std::any_of(results.begin(), results.end(), [](const auto& result) {
+                return result.result.IsError();
+            }) ||
+            std::none_of(results.begin(), results.end(), [](const auto& result) {
+                return result.type == CIAFile::InstallResult::Type::APP;
+            })) {
+            return InstallStatus::ErrorAborted;
+        }
+        completed += size;
+    }
+    return InstallStatus::Success;
+}
+} // namespace
+
 InstallStatus InstallCIA(const std::string& path,
                          std::function<ProgressCallback>&& update_callback) {
     LOG_INFO(Service_AM, "Installing {}...", path);
@@ -1368,6 +1505,10 @@ InstallStatus InstallCIA(const std::string& path,
     if (!FileUtil::Exists(path)) {
         LOG_ERROR(Service_AM, "File {} does not exist!", path);
         return InstallStatus::ErrorFileNotFound;
+    }
+
+    if (IsCIAInstallBundlePath(path)) {
+        return InstallCIABundle(path, update_callback);
     }
 
     std::unique_ptr<FileUtil::IOFileBase> in_file = std::make_unique<FileUtil::IOFile>(path, "rb");
@@ -1444,6 +1585,13 @@ InstallStatus CheckCIAToInstall(const std::string& path, bool& is_compressed,
     if (!FileUtil::Exists(path)) {
         LOG_ERROR(Service_AM, "File {} does not exist!", path);
         return InstallStatus::ErrorFileNotFound;
+    }
+
+    if (IsCIAInstallBundlePath(path)) {
+        is_compressed = false; // TAR itself is never a Z3DS compressed file.
+        std::vector<PreparedBundleCIA> prepared;
+        std::size_t total_size = 0;
+        return PrepareInstallBundle(path, prepared, total_size);
     }
 
     std::unique_ptr<FileUtil::IOFileBase> in_file = std::make_unique<FileUtil::IOFile>(path, "rb");
