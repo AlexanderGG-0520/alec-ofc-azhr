@@ -62,9 +62,8 @@ std::optional<BundleCIALayout> ValidateBundleCIALayout(const CIAHeader& header, 
 
 Loader::ResultStatus CIAContainer::LoadBundleMember(std::unique_ptr<FileUtil::IOFileBase> file,
                                                      bool compressed) {
-    // No stale content handles survive a failed reload.
-    bundle_file.reset();
-    bundle_contents.clear();
+    // No stale parsed metadata or content handles survive a failed reload.
+    *this = CIAContainer{};
     if (!file || !file->IsOpen() || !file->IsGood() ||
         !file->GetType().HasType(FileUtil::IOType::Type::TarIOFile) ||
         file->GetType().HasCompressedType()) {
