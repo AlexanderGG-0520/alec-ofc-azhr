@@ -205,3 +205,25 @@ not proof that dependencies have passed boot verification. Android, file
 associations, creation/extraction, preboot bundled-update metadata, real
 Qt UI tests and full builds remain pending. Synthetic format-label tests
 added, not executed. AI-assisted changes.
+
+
+## Stage 4b-1 — bounded TAR creation and extraction
+
+Add common local-filesystem CreateTarArchive and ExtractTarArchive operations.
+Generate regular USTAR headers with octal fields, positive base-256 for large
+members, checksums, block padding and two end blocks. Copy in bounded chunks
+with optional progress/cancellation; validate member count and total offsets.
+Extract only the already validated visible regular members into a new directory.
+Exclusive output creation prevents overwriting existing files; case-folded
+portable ASCII names reject aliases, Windows device names, unsafe characters,
+hidden names and trailing dots/spaces. Original host filenames may be Unicode;
+callers choose explicit portable member names. Cleanup attempts to remove only
+outputs created by the operation, not recursively delete an existing directory.
+
+This is generic TAR I/O, not yet a ROM/CIA format or signature validator.
+No .bcia install routing, GUI, Android SAF or libretro VFS integration in this
+stage. Assumes the selected parent directory is controlled by the user, not
+an adversarial local process renaming/replacing files concurrently. Output is
+not atomically published and cleanup can fail due to host I/O errors. Tests
+cover header round-trip, large sizes and portable names; full platform builds
+and file-operation integration tests are pending. AI-assisted changes.
