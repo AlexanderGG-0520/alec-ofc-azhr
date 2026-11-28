@@ -9,6 +9,7 @@
 #include "bad_word_list.app.romfs.h"
 #include "common/archives.h"
 #include "common/common_types.h"
+#include "common/file_derived.h"
 #include "common/file_util.h"
 #include "common/logging/log.h"
 #include "common/settings.h"
@@ -115,7 +116,19 @@ ResultVal<std::unique_ptr<FileBackend>> NCCHArchive::OpenFile(const Path& path, 
         }
     }
 
-    auto ncch_container = NCCHContainer(file_path, 0, openfile_path.content_index);
+    // Only the update actually selected by the running loader can be read from
+    // the bundle. Never redirect install paths, NAND or arbitrary DLC requests.
+    std::unique_ptr<FileUtil::IOFileBase> bundled_content;
+    if (media_type == Service::FS::MediaType::SDMC) {
+        if (auto am = Service::AM::GetModule(Core::System::GetInstance())) {
+            bundled_content = am->OpenBootBundleUpdate(media_type, title_id,
+                                                       openfile_path.content_index);
+        }
+    }
+    auto ncch_container = bundled_content && bundled_content->IsOpen() &&
+                                  bundled_content->IsGood()
+                              ? NCCHContainer(std::move(bundled_content), file_path)
+                              : NCCHContainer(file_path, 0, openfile_path.content_index);
 
     Loader::ResultStatus result;
     std::unique_ptr<FileBackend> file;
