@@ -1197,6 +1197,11 @@ void SOC_U::SendToSingle(Kernel::HLERequestContext& ctx) {
 // because calling shutdown on a socket that's currently in a blocking
 // recv call does not make it return, which causes some games to hang.
 void SOC_U::RecvBusyWaitForEvent(SocketHolder& holder) {
+    // POSIX poll ignores negative fds, so a restored lost socket would
+    // otherwise spin forever. Let recvfrom return the normal socket error.
+    if (holder.IsLost()) {
+        return;
+    }
     constexpr int timeout_ms = 100;
 
     while (true) {

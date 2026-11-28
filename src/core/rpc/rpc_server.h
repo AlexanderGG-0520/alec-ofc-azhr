@@ -25,12 +25,14 @@ public:
     ~RPCServer();
 
     void QueueRequest(std::unique_ptr<RPC::Packet> request);
+    void Stop();
 
 private:
     void HandleReadMemory(Packet& packet, u32 address, u32 data_size);
     void HandleWriteMemory(Packet& packet, u32 address, std::span<const u8> data);
     void HandleProcessList(Packet& packet, u32 start_index, u32 max_amount);
     void HandleSetGetProcess(Packet& packet, u32 operation, u32 process_id);
+    void HandleSaveLoadState(Packet& packet, bool load, u32 slot);
     bool ValidatePacket(const PacketHeader& packet_header);
     void HandleSingleRequest(std::unique_ptr<Packet> request);
     void HandleRequestsLoop(std::stop_token stop_token);

@@ -167,7 +167,7 @@ SaveStateInfo GetSaveStateInfo(u64 program_id, u64 movie_id, u32 slot) {
 void System::SaveState(u32 slot) const {
     if (app_loader) {
         if (!app_loader->SupportsSaveStates()) {
-            throw std::runtime_error("The current app loader doesn't support save states");
+            throw std::runtime_error("Savestates are not supported by the current application loader (Artic Base).");
         }
     }
 
@@ -219,10 +219,10 @@ void System::SaveState(u32 slot) const {
 void System::LoadState(u32 slot) {
     if (app_loader) {
         if (!app_loader->SupportsSaveStates()) {
-            throw std::runtime_error("The current app loader doesn't support save states");
+            throw std::runtime_error("Savestates are not supported by the current application loader (Artic Base).");
         }
     }
-    if (Network::GetRoomMember().lock()->IsConnected()) {
+    if (const auto room = Network::GetRoomMember().lock(); room && room->IsConnected()) {
         throw std::runtime_error("Unable to load while connected to multiplayer");
     }
 
@@ -271,6 +271,9 @@ void System::LoadState(u32 slot) {
 }
 
 std::vector<u8> System::SaveStateBuffer() const {
+    if (!IsPoweredOn() || (app_loader && !app_loader->SupportsSaveStates())) {
+        return {};
+    }
     CSTHeader header{};
     if (!SetBundleStateIdentity(header, app_loader.get())) {
         LOG_ERROR(Core, "Bundle identity unavailable or changed; savestate refused");
@@ -312,6 +315,12 @@ std::vector<u8> System::SaveStateBuffer() const {
 }
 
 bool System::LoadStateBuffer(std::vector<u8> buffer) {
+    if (!IsPoweredOn() || (app_loader && !app_loader->SupportsSaveStates())) {
+        return false;
+    }
+    if (const auto room = Network::GetRoomMember().lock(); room && room->IsConnected()) {
+        return false;
+    }
     CSTHeader header;
 
     if (buffer.size() < sizeof(header)) {
@@ -319,7 +328,7 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
         return false;
     }
 
-    header = *((CSTHeader*)buffer.data());
+    std::memcpy(&header, buffer.data(), sizeof(header));
 
     if (header.filetype != header_magic_bytes) {
         LOG_ERROR(Core, "Invalid save state");

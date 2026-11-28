@@ -8,6 +8,7 @@
 #include "core/memory.h"
 #include "core/rpc/packet.h"
 #include "core/rpc/rpc_server.h"
+#include "core/savestate.h"
 
 namespace Core::RPC {
 
@@ -17,7 +18,16 @@ RPCServer::RPCServer(Core::System& system_) : system{system_} {
         std::jthread([this](std::stop_token stop_token) { HandleRequestsLoop(stop_token); });
 }
 
-RPCServer::~RPCServer() = default;
+RPCServer::~RPCServer() {
+    Stop();
+}
+
+void RPCServer::Stop() {
+    if (request_handler_thread.joinable()) {
+        request_handler_thread.request_stop();
+        request_handler_thread.join();
+    }
+}
 
 void RPCServer::HandleReadMemory(Packet& packet, u32 address, u32 data_size) {
     if (data_size > MAX_READ_SIZE) {
@@ -115,7 +125,20 @@ void RPCServer::HandleSetGetProcess(Packet& packet, u32 operation, u32 process_i
     packet.SendReply();
 }
 
+void RPCServer::HandleSaveLoadState(Packet& packet, bool load, u32 slot) {
+    const u32 accepted = system.IsPoweredOn() && slot < Core::SaveStateSlotCount &&
+                                 system.SendSignal(load ? Core::System::Signal::Load
+                                                        : Core::System::Signal::Save, slot)
+                             ? 1 : 0;
+    std::memcpy(packet.GetPacketData().data(), &accepted, sizeof(accepted));
+    packet.SetPacketDataSize(sizeof(accepted));
+    packet.SendReply();
+}
+
 bool RPCServer::ValidatePacket(const PacketHeader& packet_header) {
+    if (IsSaveStatePacket(packet_header.packet_type)) {
+        return IsValidSaveStateRequest(packet_header);
+    }
     if (packet_header.version <= CURRENT_VERSION) {
         switch (packet_header.packet_type) {
         case PacketType::ReadMemory:
@@ -137,7 +160,7 @@ void RPCServer::HandleSingleRequest(std::unique_ptr<Packet> request_packet) {
     bool success = false;
     const auto packet_data = request_packet->GetPacketData();
 
-    if (ValidatePacket(request_packet->GetHeader())) {
+    if (system.IsPoweredOn() && ValidatePacket(request_packet->GetHeader())) {
         // Currently, all request types use to arguments
         u32 arg1 = 0;
         u32 arg2 = 0;
@@ -165,6 +188,14 @@ void RPCServer::HandleSingleRequest(std::unique_ptr<Packet> request_packet) {
         case PacketType::SetGetProcess:
             HandleSetGetProcess(*request_packet, arg1, arg2);
             success = true;
+            break;
+        case PacketType::SaveState:
+        case PacketType::LoadState:
+            if (arg2 == 0) {
+                HandleSaveLoadState(*request_packet,
+                                    request_packet->GetPacketType() == PacketType::LoadState, arg1);
+                success = true;
+            }
             break;
         default:
             break;
