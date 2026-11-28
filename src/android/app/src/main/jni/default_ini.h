@@ -148,6 +148,9 @@ static const char* android_config_default_file_content = (BOOST_HANA_STRING(R"(
 # factor for the 3DS resolution
 )") DECLARE_KEY(resolution_factor) BOOST_HANA_STRING(R"(
 
+# Experimental MSAA: 0=None, 1=2x, 2=4x, 3=8x, 4=16x. Restart after editing.
+)") DECLARE_KEY(antialiasing) BOOST_HANA_STRING(R"(
+
 # Use Integer Scaling when the layout allows
 # 0: Off (default), 1: On
 )") DECLARE_KEY(use_integer_scaling) BOOST_HANA_STRING(R"(
