@@ -26,6 +26,10 @@ constexpr bool IsBundleDependency(u64 base_title_id, u64 dependency_title_id) {
            (base_title_id & low_mask) == (dependency_title_id & low_mask);
 }
 
+// Exact selected title, SDMC only, index zero only.
+bool IsBootBundleUpdateRequest(u64 selected_title, u64 requested_title,
+                               FS::MediaType media_type, u32 content_index);
+
 constexpr bool IsBundleUpdate(u64 title_id) {
     return (title_id >> 32) == 0x0004000E;
 }
