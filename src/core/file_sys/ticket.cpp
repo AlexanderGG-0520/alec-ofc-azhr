@@ -1,6 +1,6 @@
 // Copyright 2018-2025 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #include <algorithm>
 #include <cryptopp/aes.h>
@@ -171,6 +171,19 @@ std::optional<std::array<u8, 16>> Ticket::GetTitleKey() const {
     CryptoPP::CBC_Mode<CryptoPP::AES>::Decryption{key.data(), key.size(), ctr.data()}.ProcessData(
         title_key.data(), title_key.data(), title_key.size());
     return title_key;
+}
+
+std::string Ticket::GetIssuer() const {
+    const auto end = std::find(ticket_body.issuer.begin(), ticket_body.issuer.end(), u8{0});
+    return std::string(ticket_body.issuer.begin(), end);
+}
+
+std::vector<u8> Ticket::GetSignedData() const {
+    const auto* body = reinterpret_cast<const u8*>(&ticket_body);
+    std::vector<u8> data(body, body + sizeof(ticket_body));
+    const auto& index = content_index.GetRaw();
+    data.insert(data.end(), index.begin(), index.end());
+    return data;
 }
 
 bool Ticket::IsPersonal() const {
