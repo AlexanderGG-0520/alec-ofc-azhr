@@ -1,0 +1,50 @@
+// Copyright 2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
+
+#pragma once
+
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+#include "common/common_types.h"
+#include "core/file_sys/cia_container.h"
+
+namespace Service::FS {
+enum class MediaType : u32;
+}
+
+namespace Service::AM {
+
+// Only application-specific update and DLC titles may enter this catalog.
+constexpr bool IsBundleDependency(u64 base_title_id, u64 dependency_title_id) {
+    constexpr u64 low_mask = 0xFFFFFFFFULL;
+    const u64 category = dependency_title_id >> 32;
+    return (base_title_id >> 32) == 0x00040000 &&
+           (category == 0x0004000E || category == 0x0004008C) &&
+           (base_title_id & low_mask) == (dependency_title_id & low_mask);
+}
+
+// Session-local parsed dependency catalog. Registration does NOT confer rights.
+// Do not wire these lookups to guest services until authorization is implemented.
+class BundleCIAHandler {
+public:
+    bool RegisterBundle(const std::string& filename, u64 base_title_id);
+    void Clear();
+
+    std::vector<u64> List() const;
+    bool HasTitle(u64 title_id, FS::MediaType media_type) const;
+    bool HasContent(u64 title_id, FS::MediaType media_type, u64 content_index) const;
+    // Borrowed pointer; invalidated by Clear/RegisterBundle or destruction.
+    const FileSys::TitleMetadata* GetTitleMetadata(u64 title_id,
+                                                   FS::MediaType media_type) const;
+    std::unique_ptr<FileUtil::IOFileBase> OpenContentFile(u64 title_id, FS::MediaType media_type,
+                                                        u64 content_index) const;
+
+private:
+    const FileSys::CIAContainer* Find(u64 title_id, FS::MediaType media_type) const;
+    std::map<u64, FileSys::CIAContainer> containers;
+};
+
+} // namespace Service::AM
