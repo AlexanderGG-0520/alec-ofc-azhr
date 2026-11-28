@@ -88,3 +88,32 @@ TEST_CASE("Bundle TAR rejects duplicate names and unsafe member types", "[common
     many.resize(many.size() + 2);
     REQUIRE_FALSE(Read(many));
 }
+
+
+TEST_CASE("Stage 2 bundle selection is unambiguous and standalone", "[common][tar]") {
+    const std::vector<Member> plain{{"metadata", 512, 12}, {"game.3DS", 1536, 512}};
+    const auto selected = SelectStandaloneRom(plain);
+    REQUIRE(selected);
+    REQUIRE(selected->name == "game.3DS");
+    REQUIRE(selected->ncsd);
+    REQUIRE_FALSE(selected->compressed);
+
+    const std::vector<Member> compressed{{"game.zcxi", 512, 512}};
+    const auto zcxi = SelectStandaloneRom(compressed);
+    REQUIRE(zcxi);
+    REQUIRE_FALSE(zcxi->ncsd);
+    REQUIRE(zcxi->compressed);
+
+    const std::vector<Member> zcci{{"game.zcci", 512, 512}};
+    REQUIRE(SelectStandaloneRom(zcci)->ncsd);
+    REQUIRE(SelectStandaloneRom(zcci)->compressed);
+    REQUIRE_FALSE(SelectStandaloneRom(std::vector<Member>{{"game.cci", 512, 0}}));
+    REQUIRE_FALSE(SelectStandaloneRom(std::vector<Member>{{"metadata", 512, 12}}));
+    REQUIRE_FALSE(SelectStandaloneRom(std::vector<Member>{{"game.cci", 512, 512},
+                                                          {"other.cxi", 1536, 512}}));
+    REQUIRE_FALSE(SelectStandaloneRom(std::vector<Member>{{"game.cci", 512, 512},
+                                                          {"update.zcia", 1536, 512}}));
+    REQUIRE_FALSE(SelectStandaloneRom(std::vector<Member>{{"game.cci", 512, 512},
+                                                          {"dlc.cia", 1536, 512}}));
+    REQUIRE_FALSE(SelectStandaloneRom(std::vector<Member>{{"game.bcci", 512, 512}}));
+}
