@@ -50,6 +50,10 @@ constexpr bool IsValidSaveStateRequest(const PacketHeader& header) {
 constexpr u32 MIN_PACKET_SIZE = sizeof(PacketHeader);
 constexpr u32 MAX_PACKET_DATA_SIZE = 1024;
 constexpr u32 MAX_PACKET_SIZE = MIN_PACKET_SIZE + MAX_PACKET_DATA_SIZE;
+static_assert(MIN_PACKET_SIZE == 4 * sizeof(u32));
+constexpr bool IsValidReplyDataSize(u32 size) {
+    return size <= MAX_PACKET_DATA_SIZE;
+}
 constexpr u32 MAX_READ_SIZE = MAX_PACKET_DATA_SIZE;
 constexpr u32 MAX_PROCESSES_IN_LIST = (MAX_PACKET_DATA_SIZE - sizeof(u32)) / sizeof(ProcessInfo);
 
