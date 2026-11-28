@@ -241,6 +241,8 @@ public:
     static std::unique_ptr<FileUtil::IOFileBase> AutoOpenNCCHNCSD(FileUtil::IOFileBase* file);
 
     NCCHContainer(const std::string& filepath, u32 ncch_offset = 0, u32 partition = 0);
+    // Takes ownership of an already validated raw NCCH content slice.
+    NCCHContainer(std::unique_ptr<FileUtil::IOFileBase> source, const std::string& logical_path);
     NCCHContainer() {}
 
     Loader::ResultStatus OpenFile(const std::string& filepath, u32 ncch_offset = 0,
