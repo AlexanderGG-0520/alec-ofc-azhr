@@ -39,4 +39,44 @@ class SettingValuesTest {
         check(SettingValueParser.intList("", true) == emptyList<Int>())
         check(SettingValueParser.intList("", false) == null)
     }
+    @Test
+    fun detachedEditorPublishesOnlyChangedGlobalValues() {
+        val volume = SettingDescriptor("volume", "Audio", 1f, SettingValueParser::float)
+        val turbo = SettingDescriptor("turbo", "Core", 200, SettingValueParser::integer)
+        val active = SettingValues()
+        active.setGlobal(volume, 0.5f)
+        val editor = GlobalSettingsEditSession(active)
+        editor.values.setGlobal(volume, 0.75f)
+        active.setGlobal(turbo, 300)
+        check(active.get(volume) == 0.5f)
+        check(editor.values.get(turbo) == 200)
+        editor.commit()
+        check(active.get(volume) == 0.75f)
+        check(active.get(turbo) == 300)
+        check(runCatching { editor.commit() }.isFailure)
+    }
+
+    @Test
+    fun globalOnlyAndListValuesRemainIsolated() {
+        val restricted = SettingDescriptor(
+            "plugin", "System", false, SettingValueParser::boolean, allowOverride = false
+        )
+        val game = SettingValues("title-a")
+        check(runCatching { game.setOverride(restricted, true) }.isFailure)
+        check(!game.get(restricted))
+
+        val list = SettingDescriptor(
+            "combo", "Controls", emptyList<Int>(),
+            { SettingValueParser.intList(it, true) }, copyValue = { it.toList() }
+        )
+        val active = SettingValues()
+        val input = mutableListOf(1, 2)
+        active.setGlobal(list, input)
+        val copy = active.copyForEditing()
+        input.add(3)
+        check(active.get(list) == listOf(1, 2))
+        copy.setGlobal(list, listOf(4))
+        check(active.get(list) == listOf(1, 2))
+        check(copy.get(list) == listOf(4))
+    }
 }

@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.model
 
@@ -29,7 +29,13 @@ enum class StringSetting(
     WEB_API_URL(SettingKeys.web_api_url(), Settings.SECTION_NETWORK, ""),
     NETWORK_TOKEN(SettingKeys.network_token(), Settings.SECTION_NETWORK, "");
 
-    override var string: String = defaultValue
+    val descriptor = SettingDescriptor(
+        key, section, defaultValue, { raw -> raw }
+    )
+
+    override var string: String
+        get() = ActiveSettingValues.values.get(descriptor)
+        set(value) = ActiveSettingValues.values.setGlobal(descriptor, value)
 
     override val valueAsString: String
         get() = string

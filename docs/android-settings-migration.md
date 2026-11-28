@@ -24,3 +24,25 @@ coverage added. Full Android Gradle/JNI build and device testing are pending.
 Test old config import, custom settings, empty/malformed INI values, scaled
 audio volume, layout cycle and combo lists, Level256 toggles (default false),
 and runtime settings/reload on a disposable profile. AI-assisted changes.
+
+## Stage 2 — descriptor-owned definitions and detached contexts
+
+The six INI-backed enum families now expose stable typed descriptors and delegate
+their legacy accessors to ActiveSettingValues. The enum no longer owns mutable
+value fields. Preserve the scaled volume representation, list constraints, legacy
+key priority and runtime-editability lists. The four plugin/Level256 permission
+and diagnostic settings are explicitly global-only in the new override API.
+
+SettingsFile.readValues can parse without publishing to the active store.
+GlobalSettingsEditSession provides a detached baseline and editing copy, with
+an explicit one-shot commit that applies changed global values only. Store
+operations are synchronized; list descriptors defensively copy values.
+
+The existing Android UI still uses legacy accessors and legacy readFile publishes
+to the active store. The new editing session is not yet connected to activities,
+UI persistence or native reload. Per-game INI persistence/activation is not
+implemented; duplicate key reconciliation (use_frame_limit) is deferred.
+The next stage must migrate UI callers and save/reload together.
+
+Validation: added model tests for isolation, global-only settings, list ownership
+and changed-only commit. Android/JNI build and runtime tests are pending.

@@ -10,7 +10,9 @@ class SettingDescriptor<T : Any>(
     val section: String,
     val defaultValue: T,
     val valueFromString: (String) -> T?,
-    val valueToString: (T) -> String = { it.toString() }
+    val valueToString: (T) -> String = { it.toString() },
+    val allowOverride: Boolean = true,
+    val copyValue: (T) -> T = { it }
 )
 
 /** Value ownership is independent of the descriptor and of other settings instances. */
@@ -18,38 +20,95 @@ class SettingValues(val gameId: String? = null) {
     private val globalValues = HashMap<SettingDescriptor<*>, Any>()
     private val perGameOverrides = HashMap<SettingDescriptor<*>, Any>()
 
+    @Synchronized
     @Suppress("UNCHECKED_CAST")
     fun <T : Any> getGlobal(setting: SettingDescriptor<T>): T =
-        (globalValues[setting] as T?) ?: setting.defaultValue
+        setting.copyValue((globalValues[setting] as T?) ?: setting.defaultValue)
 
+    @Synchronized
     @Suppress("UNCHECKED_CAST")
     fun <T : Any> get(setting: SettingDescriptor<T>): T =
-        (perGameOverrides[setting] as T?) ?: getGlobal(setting)
+        (perGameOverrides[setting] as T?)?.let(setting.copyValue) ?: getGlobal(setting)
 
+    @Synchronized
     fun <T : Any> setGlobal(setting: SettingDescriptor<T>, value: T) {
-        globalValues[setting] = value
+        globalValues[setting] = setting.copyValue(value)
     }
 
+    @Synchronized
     fun <T : Any> setOverride(setting: SettingDescriptor<T>, value: T) {
         require(!gameId.isNullOrEmpty()) { "A game scope is required for overrides" }
-        perGameOverrides[setting] = value
+        require(setting.allowOverride) { "This setting is global-only" }
+        perGameOverrides[setting] = setting.copyValue(value)
     }
 
+    @Synchronized
     fun hasOverride(setting: SettingDescriptor<*>): Boolean =
         perGameOverrides.containsKey(setting)
 
+    @Synchronized
     fun clearOverride(setting: SettingDescriptor<*>) {
         perGameOverrides.remove(setting)
     }
 
+    @Synchronized
     fun <T : Any> setByCurrentState(setting: SettingDescriptor<T>, value: T) {
         if (hasOverride(setting)) setOverride(setting, value) else setGlobal(setting, value)
     }
 
+    @Synchronized
     fun <T : Any> readGlobal(setting: SettingDescriptor<T>, raw: String): Boolean {
         val value = setting.valueFromString(raw) ?: return false
         setGlobal(setting, value)
         return true
+    }
+
+    /** Detached snapshot; descriptors are shared, values are not. */
+    @Synchronized
+    fun copyForEditing(): SettingValues = SettingValues(gameId).also { copy ->
+        // Stored values are defensively copied on access and replacement.
+        copy.globalValues.putAll(globalValues)
+        copy.perGameOverrides.putAll(perGameOverrides)
+    }
+
+    @Synchronized
+    private fun snapshotGlobals(): Map<SettingDescriptor<*>, Any> = globalValues.toMap()
+
+    /** Apply only global values changed by the editor, leaving unrelated live edits alone. */
+    fun applyGlobalEdits(baseline: SettingValues, edited: SettingValues) {
+        require(gameId == null && baseline.gameId == null && edited.gameId == null)
+        val before = baseline.snapshotGlobals()
+        val after = edited.snapshotGlobals()
+        synchronized(this) {
+            for ((setting, value) in after) {
+                if (value != (before[setting] ?: setting.defaultValue)) {
+                    globalValues[setting] = value
+                }
+            }
+        }
+    }
+}
+
+/** Legacy accessors use this store until their callers take an explicit context. */
+object ActiveSettingValues {
+    val values = SettingValues()
+}
+
+/** A detached global editor; publish explicitly and only once. */
+class GlobalSettingsEditSession(private val active: SettingValues = ActiveSettingValues.values) {
+    private val baseline = active.copyForEditing()
+    val values = baseline.copyForEditing()
+    private var committed = false
+
+    init {
+        require(active.gameId == null)
+    }
+
+    @Synchronized
+    fun commit() {
+        check(!committed)
+        active.applyGlobalEdits(baseline, values)
+        committed = true
     }
 }
 

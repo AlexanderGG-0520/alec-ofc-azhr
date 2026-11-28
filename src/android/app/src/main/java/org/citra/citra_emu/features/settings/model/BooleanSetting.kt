@@ -138,7 +138,17 @@ enum class BooleanSetting(
     ),
     CHECK_FOR_UPDATES(SettingKeys.check_for_update_on_start(), Settings.SECTION_MISC, true);
 
-    override var boolean: Boolean = defaultValue
+    val descriptor = SettingDescriptor(
+        key, section, defaultValue, SettingValueParser::boolean,
+        allowOverride = name !in setOf(
+            "PLUGIN_LOADER", "ALLOW_PLUGIN_LOADER", "LEVEL256_COMPATIBILITY",
+            "LEVEL256_REGISTRATION_DIAGNOSTICS"
+        )
+    )
+
+    override var boolean: Boolean
+        get() = ActiveSettingValues.values.get(descriptor)
+        set(value) = ActiveSettingValues.values.setGlobal(descriptor, value)
 
     override val valueAsString: String
         get() = boolean.toString()

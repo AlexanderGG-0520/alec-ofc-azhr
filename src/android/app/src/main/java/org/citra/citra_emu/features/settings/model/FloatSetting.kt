@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.model
 
@@ -21,7 +21,13 @@ enum class FloatSetting(
     BACKGROUND_BLUE(SettingKeys.bg_blue(), Settings.SECTION_RENDERER, 0f),
     BACKGROUND_GREEN(SettingKeys.bg_green(), Settings.SECTION_RENDERER, 0f);
 
-    override var float: Float = defaultValue
+    val descriptor = SettingDescriptor(
+        key, section, defaultValue, SettingValueParser::float
+    )
+
+    override var float: Float
+        get() = ActiveSettingValues.values.get(descriptor)
+        set(value) = ActiveSettingValues.values.setGlobal(descriptor, value)
 
     override val valueAsString: String
         get() = float.toString()

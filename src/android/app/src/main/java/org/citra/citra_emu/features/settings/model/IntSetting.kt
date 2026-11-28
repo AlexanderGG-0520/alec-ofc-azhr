@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.model
 
@@ -67,7 +67,13 @@ enum class IntSetting(
     ASPECT_RATIO(SettingKeys.aspect_ratio(), Settings.SECTION_LAYOUT, 0),
     UPDATE_CHECK_CHANNEL(SettingKeys.update_check_channel(), Settings.SECTION_MISC, 0);
 
-    override var int: Int = defaultValue
+    val descriptor = SettingDescriptor(
+        key, section, defaultValue, SettingValueParser::integer
+    )
+
+    override var int: Int
+        get() = ActiveSettingValues.values.get(descriptor)
+        set(value) = ActiveSettingValues.values.setGlobal(descriptor, value)
 
     override val valueAsString: String
         get() = int.toString()

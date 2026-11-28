@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 package org.citra.citra_emu.features.settings.model
 
@@ -14,11 +14,14 @@ enum class ScaledFloatSetting(
 ) : AbstractFloatSetting {
     AUDIO_VOLUME(SettingKeys.volume(), Settings.SECTION_AUDIO, 1.0f, 100);
 
-    override var float: Float = defaultValue
-        get() = field * scale
-        set(value) {
-            field = value / scale
-        }
+    val descriptor = SettingDescriptor(
+        key, section, defaultValue,
+        { raw -> SettingValueParser.float(raw)?.takeIf { (it * scale).isFinite() } }
+    )
+
+    override var float: Float
+        get() = ActiveSettingValues.values.get(descriptor) * scale
+        set(value) = ActiveSettingValues.values.setGlobal(descriptor, value / scale)
 
     override val valueAsString: String get() = (float / scale).toString()
 
