@@ -272,6 +272,10 @@ public:
     void AuthorizeDecryptionFromHLE();
 
     // Host bundle installs require verification but never authorize decryption.
+    // Completion must be checked before Close(), whose legacy return value
+    // does not distinguish success from abort/cleanup.
+    bool HasCompleteContent() const;
+
     void RequireSignatureChecks() {
         do_signature_checks = true;
     }
