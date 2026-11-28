@@ -1,9 +1,10 @@
-#!/bin/sh -ex
+#!/bin/bash -ex
 
 mkdir build && cd build
 
-if [ "$GITHUB_REF_TYPE" == "tag" ]; then
-	export EXTRA_CMAKE_FLAGS=(-DENABLE_QT_UPDATE_CHECKER=ON)
+EXTRA_CMAKE_FLAGS=()
+if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+    EXTRA_CMAKE_FLAGS+=(-DENABLE_QT_UPDATE_CHECKER=ON)
 fi
 
 cmake .. -G Ninja \
@@ -18,8 +19,5 @@ strip -s bundle/*.exe
 
 ccache -s -v
 
-# Bundle regressions must fail the build even while unrelated legacy tests
-# retain their historical non-blocking Windows policy.
-ctest -VV -C Release --no-tests=error -R '^rom-bundle-regression
-
-ctest -VV -C Release || echo "::error ::Test error occurred on Windows build"
+# A release candidate must not silently pass with failing tests.
+ctest -VV -C Release --no-tests=error
