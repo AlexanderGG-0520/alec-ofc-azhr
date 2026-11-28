@@ -1,6 +1,6 @@
 // Copyright 2019-2025 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE file included.
 
 #include <algorithm>
 #include <array>
@@ -186,6 +186,7 @@ std::unique_ptr<Frontend::GraphicsContext> EmuWindow_Android_OpenGL::CreateShare
 }
 
 void EmuWindow_Android_OpenGL::PollEvents() {
+    ReportFrameWork();
     if (!render_window) {
         return;
     }
