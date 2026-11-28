@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 #include <boost/serialization/base_object.hpp>
@@ -40,6 +42,24 @@ private:
     }
     friend class boost::serialization::access;
 };
+
+struct TarSource {
+    std::string name; // Explicit portable member name, not the host path.
+    std::string path; // Local source file.
+};
+
+// Optional callback returns false to cancel after a bounded copy chunk.
+using TarProgress = std::function<bool(u64 written, u64 total)>;
+
+// Create a regular TAR with no overwrite. Only local filesystem paths are
+// supported. Removes the newly created output if an operation fails/cancels.
+bool CreateTarArchive(const std::string& destination, std::span<const TarSource> sources,
+                      const TarProgress& progress = {});
+
+// Extract validated visible regular members into a NEW directory. The parent
+// directory must exist. No merging, overwrite, links or special files.
+bool ExtractTarArchive(const std::string& source, const std::string& new_directory,
+                       const TarProgress& progress = {});
 
 class TarArchive {
 public:
