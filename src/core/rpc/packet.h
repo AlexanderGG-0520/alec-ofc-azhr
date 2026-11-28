@@ -17,7 +17,14 @@ enum class PacketType : u32 {
     WriteMemory = 2,
     ProcessList = 3,
     SetGetProcess = 4,
+    // IDs 5-8 are reserved by newer upstream RPC features.
+    SaveState = 9,
+    LoadState = 10,
 };
+
+constexpr bool IsSaveStatePacket(PacketType type) {
+    return type == PacketType::SaveState || type == PacketType::LoadState;
+}
 
 struct PacketHeader {
     u32 version;
@@ -36,6 +43,10 @@ static_assert(sizeof(ProcessInfo) == 0x14, "Incorrect ProcessInfo size");
 #pragma pack(pop)
 
 constexpr u32 CURRENT_VERSION = 1;
+constexpr bool IsValidSaveStateRequest(const PacketHeader& header) {
+    return IsSaveStatePacket(header.packet_type) && header.version <= CURRENT_VERSION &&
+           header.packet_size == 2 * sizeof(u32);
+}
 constexpr u32 MIN_PACKET_SIZE = sizeof(PacketHeader);
 constexpr u32 MAX_PACKET_DATA_SIZE = 1024;
 constexpr u32 MAX_PACKET_SIZE = MIN_PACKET_SIZE + MAX_PACKET_DATA_SIZE;
