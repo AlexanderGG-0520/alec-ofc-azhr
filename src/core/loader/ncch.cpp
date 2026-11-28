@@ -312,6 +312,7 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
     }
     bool using_bundled_update = false;
     bool has_bundled_update = false;
+    u64 bundled_dlc_id = 0;
 
     if (base_ncch.IsFileBundle()) {
         auto archive = FileUtil::TarArchive::OpenTarArchive(filepath);
@@ -319,18 +320,25 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
             return ResultStatus::ErrorInvalidFormat;
         }
         if (!FileUtil::TarDetail::SelectStandaloneRom(archive->GetFileList())) {
-            // A dependency bundle must not silently boot its base ROM. Until AM/FS
-            // rights and listing are integrated, only one matching update is accepted.
-            if (is_dlp_child || !bundle_dependencies->RegisterBundle(filepath, ncch_program_id)) {
+            if (!am || is_dlp_child ||
+                !bundle_dependencies->RegisterBundle(filepath, ncch_program_id)) {
                 return ResultStatus::ErrorInvalidFormat;
             }
-            const auto titles = bundle_dependencies->List();
-            if (titles.size() != 1 || titles.front() != update_tid ||
-                !bundle_dependencies->HasContent(update_tid, Service::FS::MediaType::SDMC, 0)) {
-                LOG_ERROR(Loader, "Bundle contains unsupported or missing dependencies");
+            for (const u64 title : bundle_dependencies->List()) {
+                if (title == update_tid &&
+                    bundle_dependencies->HasContent(title, Service::FS::MediaType::SDMC, 0)) {
+                    has_bundled_update = true;
+                } else if (Service::AM::IsBundleDLC(title) &&
+                           bundle_dependencies->GetVerifiedDLCContents(title)) {
+                    bundled_dlc_id = title;
+                } else {
+                    LOG_ERROR(Loader, "Bundle contains invalid or unsupported dependencies");
+                    return ResultStatus::ErrorInvalidFormat;
+                }
+            }
+            if (!has_bundled_update && !bundled_dlc_id) {
                 return ResultStatus::ErrorInvalidFormat;
             }
-            has_bundled_update = true;
         }
     }
 
@@ -392,8 +400,9 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
     if (ResultStatus::Success != result)
         return result;
 
-    if (am && using_bundled_update) {
-        am->SetBootBundleUpdate(std::move(bundle_dependencies), update_tid);
+    if (am && (using_bundled_update || bundled_dlc_id)) {
+        am->SetBootBundleUpdate(std::move(bundle_dependencies),
+                               using_bundled_update ? update_tid : 0, bundled_dlc_id);
     }
     system.ArchiveManager().RegisterSelfNCCH(*this);
 
