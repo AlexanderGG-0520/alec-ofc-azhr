@@ -5,6 +5,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -121,6 +122,11 @@ public:
     // service deserialization, while the original application loader is retained.
     virtual bool RestoreHostResources() {
         return true;
+    }
+
+    // For bundle states only; nullopt means identity is unavailable or changed.
+    virtual std::optional<std::array<u8, 32>> GetBundleStateIdentity() {
+        return std::nullopt;
     }
 
     /**
