@@ -11,7 +11,7 @@ enum class StringSetting(
     override val section: String,
     override val defaultValue: String
 ) : AbstractStringSetting {
-    INIT_TIME(SettingKeys.init_time(), Settings.SECTION_SYSTEM, "946731601"),
+    INIT_TIME(SettingKeys.init_time(), Settings.SECTION_SYSTEM, RtcTimeValue.DEFAULT_SECONDS.toString()),
     CAMERA_INNER_NAME(SettingKeys.camera_inner_name(), Settings.SECTION_CAMERA, "ndk"),
     CAMERA_INNER_CONFIG(SettingKeys.camera_inner_config(), Settings.SECTION_CAMERA, "_front"),
     CAMERA_OUTER_LEFT_NAME(SettingKeys.camera_outer_left_name(), Settings.SECTION_CAMERA, "ndk"),
@@ -30,7 +30,10 @@ enum class StringSetting(
     NETWORK_TOKEN(SettingKeys.network_token(), Settings.SECTION_NETWORK, "");
 
     val descriptor = SettingDescriptor(
-        key, section, defaultValue, { raw -> raw }
+        key, section, defaultValue, { raw ->
+            if (key == SettingKeys.init_time()) raw.takeIf { RtcTimeValue.parse(it) != null }
+            else raw
+        }
     )
 
     override var string: String
