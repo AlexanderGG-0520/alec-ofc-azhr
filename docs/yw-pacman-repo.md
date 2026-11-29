@@ -1,6 +1,6 @@
 # Signed pacman repository (Azahar YW)
 
-The public source repository `AlexanderGG-0520/alec-ofc-azhr` builds the `azahar-yw-git` binary package from `integration/yw` and publishes an Arch Linux **x86_64** repository through GitHub Pages.
+The public source repository `AlexanderGG-0520/alec-ofc-azhr` builds the `azahar-yw-git` binary package from `release/yw-vX.Y.Z`, pinned to the matching published release tag and publishes an Arch Linux **x86_64** repository through GitHub Pages.
 
 - Repository database: `https://alexandergg-0520.github.io/alec-ofc-azhr/pacman/x86_64/azahar-yw.db`
 - Signing public key: `https://alexandergg-0520.github.io/alec-ofc-azhr/pacman-repo-key.asc`
@@ -18,11 +18,11 @@ The workflow fails closed if no signing key is configured. The private key is us
 
 ## Publishing
 
-- A change to the package files, workflow, or `.github/pacman-repo-trigger/**` on `integration/yw` starts a build.
+- A change to the package files, workflow, or `.github/pacman-repo-trigger/**` on `integration/yw` starts a build of the newest published version (including prereleases).
 - Publishing a new GitHub Release starts a build (workflow is also present on the default branch `master`).
-- **Actions → Azahar YW pacman repository → Run workflow** runs it manually from a branch where the workflow is available.
+- **Actions → Azahar YW pacman repository → Run workflow** runs it manually from `master` or `integration/yw`. Set `version` to a published tag (for example `yw-v0.5.1`), or leave it empty to select the newest published version.
 
-The workflow builds as an unprivileged user from the checked-out commit. The source repository is public, but the workflow still uses the local checkout to ensure the package corresponds to the selected commit. The workflow signs the package, creates the `azahar-yw.db` / `azahar-yw.files` databases and their detached signatures, and publishes the package plus public key. The Pages deployment is only attempted after all prior steps succeed.
+The workflow builds as an unprivileged user from the exact published tag commit on the selected release branch. Missing branches, invalid releases, and tags not contained in the release branch fail closed; the development branch is never used as the package source. The source repository is public, but the workflow still uses the local checkout to ensure the package corresponds to the selected commit. The workflow signs the package, creates the `azahar-yw.db` / `azahar-yw.files` databases and their detached signatures, and publishes the package plus public key. The Pages deployment is only attempted after all prior steps succeed.
 
 **Verification before announcing success:** the workflow must finish with a successful **deploy** job; the database and `.sig` files must return HTTP 200; an Arch/CachyOS client must successfully run `pacman -Sy` against the repository without weakening signature verification. The existence of a workflow or build artifact alone is not proof that the repository is live.
 
@@ -45,4 +45,4 @@ Server = https://alexandergg-0520.github.io/alec-ofc-azhr/pacman/$arch
 
 Then run `sudo pacman -Syu` followed by `sudo pacman -S azahar-yw-git`. **Never** change `SigLevel` to `Never` as a workaround.
 
-Only **x86_64** binaries are published by this workflow. The existing PKGBUILD remains available at `packaging/aur/` for source builds.
+Only **x86_64** binaries are published by this workflow. The existing PKGBUILD remains available at `packaging/aur/` for development source builds; the signed binary workflow overrides its source to the published release commit.
