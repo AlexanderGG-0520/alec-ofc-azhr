@@ -4,7 +4,6 @@
 
 package org.citra.citra_emu.features.settings.ui
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.DialogInterface
 import android.icu.util.Calendar
@@ -30,8 +29,6 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.timepicker.MaterialTimePicker
 import com.google.android.material.timepicker.TimeFormat
-import java.lang.NumberFormatException
-import java.text.SimpleDateFormat
 import kotlin.math.roundToInt
 import org.citra.citra_emu.R
 import org.citra.citra_emu.databinding.DialogSliderBinding
@@ -46,6 +43,7 @@ import org.citra.citra_emu.features.settings.model.AbstractSetting
 import org.citra.citra_emu.features.settings.model.AbstractShortSetting
 import org.citra.citra_emu.features.settings.model.AbstractStringSetting
 import org.citra.citra_emu.features.settings.model.PlainFloatSetting
+import org.citra.citra_emu.features.settings.model.RtcTimeValue
 import org.citra.citra_emu.features.settings.model.ScaledFloatValueSetting
 import org.citra.citra_emu.features.settings.model.view.DateTimeSetting
 import org.citra.citra_emu.features.settings.model.view.InputBindingSetting
@@ -286,21 +284,11 @@ class SettingsAdapter(private val fragmentView: SettingsFragmentView, public val
         onStringSingleChoiceClick(item)
     }
 
-    @SuppressLint("SimpleDateFormat")
     fun onDateTimeClick(item: DateTimeSetting, position: Int) {
         clickedItem = item
         clickedPosition = position
 
-        val storedTime: Long = try {
-            java.lang.Long.decode(item.value) * 1000
-        } catch (e: NumberFormatException) {
-            val date = item.value.substringBefore(" ")
-            val time = item.value.substringAfter(" ")
-
-            val formatter = SimpleDateFormat("yyyy-MM-dd'T'hh:mm:ssZZZZ")
-            val gmt = formatter.parse("${date}T$time+0000")
-            gmt!!.time
-        }
+        val storedTime = RtcTimeValue.secondsOrDefault(item.value) * 1000L
 
         // Helper to extract hour and minute from epoch time
         val calendar: Calendar = Calendar.getInstance()
