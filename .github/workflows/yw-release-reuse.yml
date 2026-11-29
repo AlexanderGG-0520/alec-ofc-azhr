@@ -1,0 +1,144 @@
+name: Publish verified YW dry-run payload
+on:
+  push:
+    branches: ["release/**"]
+    paths: [".github/release-reuse/**"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: yw-release-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  publish-verified:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate dry-run provenance
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^release/yw-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version="${GITHUB_REF_NAME#release/}"
+          marker=".github/release-reuse/$version.json"
+          git diff --name-only HEAD^ HEAD | grep -Fxq "$marker"
+          source_sha="$(jq -er '.source_sha' "$marker")"
+          run_id="$(jq -er '.run_id | tostring' "$marker")"
+          artifact_id="$(jq -er '.artifact_id | tostring' "$marker")"
+          digest="$(jq -er '.artifact_sha256' "$marker")"
+          cert="$(jq -er '.android_cert_sha256' "$marker")"
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$run_id" =~ ^[0-9]+$ && "$artifact_id" =~ ^[0-9]+$ && "$digest" =~ ^[0-9a-f]{64}$ && "$cert" =~ ^[0-9a-f]{64}$ ]]
+          git merge-base --is-ancestor "$source_sha" HEAD
+          # The validated commit must contain the exact release source and notes.
+          while IFS= read -r changed; do
+            case "$changed" in
+              ".github/release-trigger/$version"|"$marker"|.github/workflows/yw-release-reuse.yml) ;;
+              *) echo "::error::Release source differs from validated commit: $changed"; exit 1 ;;
+            esac
+          done < <(git diff --name-only "$source_sha" HEAD)
+          gh api "repos/$GH_REPO/actions/runs/$run_id" > "$RUNNER_TEMP/source-run.json"
+          jq -e --arg repo "$GH_REPO" --arg branch "$GITHUB_REF_NAME" --arg sha "$source_sha" '
+            .status == "completed" and .conclusion == "success" and
+            .path == ".github/workflows/yw-release.yml" and .head_sha == $sha and
+            .head_branch == $branch and .repository.full_name == $repo and
+            .head_repository.full_name == $repo and
+            (.event == "push" or .event == "workflow_dispatch")
+          ' "$RUNNER_TEMP/source-run.json"
+          gh api "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" > "$RUNNER_TEMP/source-jobs.json"
+          jq -e '
+            ([.jobs[] | select(.name == "verify-assets" and .conclusion == "success")] | length == 1) and
+            ([.jobs[] | select(.name == "publish" and .conclusion == "skipped")] | length == 1)
+          ' "$RUNNER_TEMP/source-jobs.json"
+          gh api "repos/$GH_REPO/actions/artifacts/$artifact_id" > "$RUNNER_TEMP/source-artifact.json"
+          jq -e --arg name "azahar-$version-verified-release-payload" --arg sha "$source_sha" \
+            --arg digest "sha256:$digest" --arg run "$run_id" --arg branch "$GITHUB_REF_NAME" '
+            .name == $name and .expired == false and .digest == $digest and
+            (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $sha and
+            .workflow_run.head_branch == $branch and
+            .workflow_run.repository_id == .workflow_run.head_repository_id
+          ' "$RUNNER_TEMP/source-artifact.json"
+          printf 'version=%s\nsource_sha=%s\nartifact_id=%s\ndigest=%s\ncert=%s\n' \
+            "$version" "$source_sha" "$artifact_id" "$digest" "$cert" >> "$GITHUB_OUTPUT"
+      - name: Download immutable verified artifact and validate files
+        shell: bash
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+          ARTIFACT_ID: ${{ steps.source.outputs.artifact_id }}
+          ARTIFACT_SHA256: ${{ steps.source.outputs.digest }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/verified-release.zip"
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID/zip" > "$archive"
+          printf '%s  %s\n' "$ARTIFACT_SHA256" "$archive" | sha256sum --check --strict
+          python3 - "$archive" "$VERSION" <<'PY'
+          import hashlib, pathlib, re, stat, sys, zipfile
+          archive, version = sys.argv[1:]
+          prefix = f"azahar-{version}"
+          assets = {f"{prefix}-windows-msys2-installer.exe",
+                    f"{prefix}-windows-msys2.zip", f"{prefix}-macos-universal.zip",
+                    f"{prefix}-android-arm64.apk"}
+          expected = assets | {"SHA256SUMS.txt"}
+          out = pathlib.Path("release-assets")
+          out.mkdir(exist_ok=False)
+          with zipfile.ZipFile(archive) as z:
+              infos = z.infolist()
+              if len(infos) != len(expected) or {i.filename for i in infos} != expected:
+                  raise SystemExit("Unexpected or duplicate artifact entries")
+              for i in infos:
+                  if i.is_dir() or stat.S_ISLNK(i.external_attr >> 16) or i.file_size == 0:
+                      raise SystemExit("Invalid artifact entry")
+                  with z.open(i) as src, (out / i.filename).open("xb") as dst:
+                      import shutil
+                      shutil.copyfileobj(src, dst)
+          seen = set()
+          for line in (out / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines():
+              match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._-]+)", line)
+              if not match or match[2] not in assets or match[2] in seen:
+                  raise SystemExit("Invalid checksum manifest")
+              seen.add(match[2])
+              with (out / match[2]).open("rb") as f:
+                  if hashlib.file_digest(f, "sha256").hexdigest() != match[1]:
+                      raise SystemExit(f"Checksum mismatch: {match[2]}")
+          if seen != assets:
+              raise SystemExit("Incomplete checksum manifest")
+          print("All four original release assets verified byte-for-byte.")
+          PY
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;35.0.0'
+      - name: Recheck Android release signer
+        shell: bash
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+          EXPECTED_CERT: ${{ steps.source.outputs.cert }}
+        run: |
+          set -euo pipefail
+          report="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "release-assets/azahar-$VERSION-android-arm64.apk")"
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$report" | tr '[:upper:]' '[:lower:]')"
+          [[ "$actual" == "$EXPECTED_CERT" ]]
+      - name: Publish original payload without rebuilding
+        shell: bash
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+          TAG_TARGET: ${{ steps.source.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          # Do not replace an already published release or an unrelated tag.
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "::error::Release already exists; refusing to overwrite."
+            exit 1
+          fi
+          test -s "docs/releases/$VERSION.md"
+          gh release create "$VERSION" release-assets/* \
+            --target "$TAG_TARGET" --title "Azahar YW Compatibility Fork v${VERSION#yw-}" \
+            --notes-file "docs/releases/$VERSION.md" --prerelease
