@@ -4,6 +4,13 @@
 
 package org.citra.citra_emu.features.settings.model
 
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import java.time.format.ResolverStyle
+import java.util.Locale
+
 /** Immutable typed descriptor. A descriptor instance identifies one setting. */
 class SettingDescriptor<T : Any>(
     val key: String,
@@ -159,4 +166,26 @@ object SettingValueParser {
         if (raw.isBlank()) return if (canBeEmpty) emptyList() else null
         return raw.split(',').map { it.trim().toIntOrNull() ?: return null }
     }
+}
+
+// The Android date picker supports dates through 2100. Keep parsing pure so
+// displaying an unset or corrupt RTC value cannot change the editor or the INI.
+object RtcTimeValue {
+    // Match the native Settings::values.init_time default.
+    const val DEFAULT_SECONDS = 946681277L
+    private val legacyFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.ROOT)
+        .withResolverStyle(ResolverStyle.STRICT)
+    private val supportedSeconds = 0L..4133980799L
+
+    fun parse(raw: String): Long? {
+        val text = raw.trim()
+        val seconds = text.toLongOrNull() ?: try {
+            LocalDateTime.parse(text, legacyFormat).toEpochSecond(ZoneOffset.UTC)
+        } catch (_: DateTimeParseException) {
+            return null
+        }
+        return seconds.takeIf { it in supportedSeconds }
+    }
+
+    fun secondsOrDefault(raw: String): Long = parse(raw) ?: DEFAULT_SECONDS
 }
