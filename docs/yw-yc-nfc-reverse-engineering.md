@@ -479,3 +479,8 @@ Android vanilla は公開リリースの一意な vanilla APK を取得し、HTT
 ### Phase 26.3: Portable / macOS ZIP の更新ヘルパー
 
 Windows portable では現在の azahar.exe のディレクトリを維持する。検証済み ZIP を同一ボリュームの専用 staging に展開し、パストラバーサル・重複・不正な Windows 名・symlink/reparse point・過大展開を拒否する。user ディレクトリと実際のユーザーデータのパスを更新対象から除外し、配布物が触れるファイルだけをバックアップして移動する。失敗時は逆順に戻し、ログとバックアップを残す。既存の余分なファイルや旧版のみのファイルは削除しない。macOS は書き込み可能な Azahar.app/azahar.app を対象にし、ditto 展開と codesign 検証後、同一ボリュームで旧 bundle をバックアップして置換する。bundle 内のユーザーデータは自動更新対象外。いずれも別プロセスが親 PID の終了を待ってから処理し、成功時に再起動を試行する。昇格・強制終了なし。条件不適合時は ZIP の手動更新へフォールバック。途中で OS が落ちた場合の自動ジャーナル復旧・起動後クラッシュの自動ロールバック・旧ファイルの自動清掃は未実装。Windows PowerShell / macOS 実機・実配布ZIPでの確認が必要。
+
+
+#### Phase 26.3 検証記録
+
+Linux コンテナで macOS ヘルパーの /bin/sh -n を実行し、ditto・codesign・open を代替した一時ディレクトリ内の試験で正常更新、不正署名、旧版を移動した直後の置換エラーからの復元、危険な ZIP パス、ロック競合、複数 bundle の拒否を確認した。旧版移動後の復元は、新版配置の mv に限定した故障注入で確認した。実際の macOS codesign/APFS/ditto、Windows PowerShell、Qt のビルド、実配布 ZIP は未検証。再現用の Linux 模擬テスト tools/test-yw-archive-update.py を追加（実行: python3 tools/test-yw-archive-update.py -v）。他プロセス起動時の拒否テストも含む。旧版の保管場所とログは自動削除しない。通常終了時に復元を試みるが、強制終了・停電時の自動復旧や、新版の起動失敗の自動検知・復元は未実装。
