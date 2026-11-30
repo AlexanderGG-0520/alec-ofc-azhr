@@ -116,10 +116,10 @@ constexpr std::u8string_view Ywb2AuraName(u16 number) {
 }
 
 constexpr bool IsYwb2AuraUnlockVerified(u16 number) {
-    return number == 67 || number == 82 || number == 84;
+    return number == 67 || number == 72 || number == 82 || number == 84;
 }
 
-// Four names are absent from the public 93-entry T Yo-ki list. Their eligibility is unknown.
+// Four names are absent from the public 93-entry T Yo-ki list; Shadow is now verified.
 constexpr bool IsYwb2AuraOutsidePublicList(u16 number) {
     return number == 24 || number == 58 || number == 65 || number == 72;
 }

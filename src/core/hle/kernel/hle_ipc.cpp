@@ -19,6 +19,7 @@
 #include "core/hle/kernel/ipc_debugger/recorder.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/process.h"
+#include "core/hle/service/nfc/yc_game_profile.h"
 
 SERIALIZE_EXPORT_IMPL(Kernel::SessionRequestHandler)
 SERIALIZE_EXPORT_IMPL(Kernel::SessionRequestHandler::SessionDataBase)
@@ -296,7 +297,9 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer(u32_le* dst_cmdbuf,
 
             // WriteBlock returns no transfer status. Report page mapping separately rather than
             // claiming that a write succeeded based solely on the function returning.
-            if (dst_process.codeset && dst_process.codeset->program_id == 0x00040000001C9C00ULL &&
+            if (dst_process.codeset &&
+                Service::NFC::GetYcGameProfile(dst_process.codeset->program_id) !=
+                    Service::NFC::YcGameProfile::Unknown &&
                 session && session->GetName() == "nfc:u_Server_Server" && CommandID() == 0x20) {
                 bool mapped = static_cast<u64>(target_address) + data.size() <= (1ULL << 32);
                 for (std::size_t offset = 0; mapped && offset < data.size();) {

@@ -10,6 +10,7 @@
 #include <cryptopp/sha.h>
 #include "core/hle/service/nfc/raw_tag.h"
 #include "core/hle/service/nfc/yc_aura_catalog.h"
+#include "core/hle/service/nfc/yc_game_profile.h"
 #include "core/hle/service/nfc/yw3_crypto.h"
 
 TEST_CASE("Raw NFC diagnostic profiles and FAST_READ", "[core][nfc][raw]") {
@@ -279,8 +280,27 @@ TEST_CASE("YWB2 Yo-ki catalog preserves master numbering", "[core][nfc][raw]") {
             CHECK(Ywb2AuraName(id) != Ywb2AuraName(other));
         }
     }
-    CHECK(verified == 3);
+    CHECK(verified == 4);
+    CHECK(IsYwb2AuraUnlockVerified(72));
     CHECK(outside_public_list == 4);
+}
+
+TEST_CASE("YC game profiles recognize only the five Japanese application IDs", "[core][nfc][raw]") {
+    using namespace Service::NFC;
+    CHECK(GetYcGameProfile(0x0004000000191000ULL) == YcGameProfile::Yw3Sushi);
+    CHECK(GetYcGameProfile(0x0004000000191100ULL) == YcGameProfile::Yw3Tempura);
+    CHECK(GetYcGameProfile(0x00040000001AF400ULL) == YcGameProfile::Yw3Sukiyaki);
+    CHECK(GetYcGameProfile(0x00040000001C9400ULL) == YcGameProfile::Ywb2Sword);
+    CHECK(GetYcGameProfile(0x00040000001C9C00ULL) == YcGameProfile::Ywb2Magnum);
+    CHECK(GetYcGameProfile(0x0004000E001AF400ULL) == YcGameProfile::Unknown);
+    CHECK(GetYcGameProfile(0x0004000000155100ULL) == YcGameProfile::Unknown);
+    CHECK(GetYcGameProfile(0) == YcGameProfile::Unknown);
+    CHECK(IsYw3Profile(YcGameProfile::Yw3Sushi));
+    CHECK(IsYw3Profile(YcGameProfile::Yw3Tempura));
+    CHECK(IsYw3Profile(YcGameProfile::Yw3Sukiyaki));
+    CHECK_FALSE(IsYw3Profile(YcGameProfile::Ywb2Sword));
+    CHECK_FALSE(IsYw3Profile(YcGameProfile::Ywb2Magnum));
+    CHECK_FALSE(IsYw3Profile(YcGameProfile::Unknown));
 }
 
 TEST_CASE("Virtual YC generation preserves the verified diagnostic profiles", "[core][nfc][raw]") {
