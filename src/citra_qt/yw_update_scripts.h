@@ -15,7 +15,8 @@ $created = New-Object 'System.Collections.Generic.List[string]'
 $comparison = [StringComparison]::OrdinalIgnoreCase
 
 function Write-Log($message) {
-    Add-Content -LiteralPath $log -Value $message
+    # Logging errors must not prevent restoration of the original files.
+    try { Add-Content -LiteralPath $log -Value $message } catch { }
 }
 function Assert-Plain($path) {
     if (Test-Path -LiteralPath $path) {
@@ -48,6 +49,11 @@ try {
     }
     for ($p = $root; $p; $p = [IO.Path]::GetDirectoryName($p)) { Assert-Plain $p }
     Assert-Plain (Join-Path $root 'azahar.exe')
+    $lockPath = Join-Path $root '.azahar-yw-update.lock'
+    Assert-Plain $lockPath
+    # Keep this handle open until the helper exits; other helpers fail closed.
+    $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate,
+        [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     $parent = Get-Process -Id $parentId -ErrorAction SilentlyContinue
     if ($parent) { Wait-Process -InputObject $parent -Timeout 120 -ErrorAction Stop }
     # Refuse another instance of this installation. Locked files also cause rollback.
@@ -105,7 +111,7 @@ try {
         $relative = $file.FullName.Substring($payload.Length + 1)
         $first = $relative.Split('\')[0]
         if ($first -eq 'user' -or $first -eq 'uninst.exe' -or
-            $first.StartsWith('.azahar-yw-update-', $comparison)) {
+            $first.StartsWith('.azahar-yw-update', $comparison)) {
             throw "Unexpected payload path: $relative"
         }
         $target = Join-Path $root $relative
@@ -152,7 +158,7 @@ try {
     Write-Log "ROLLBACK $rollbackOK; workspace: $work"
     try {
         Add-Type -AssemblyName System.Windows.Forms
-        [void][Windows.Forms.MessageBox]::Show("Update failed. Rollback: $rollbackOK. Log: $log", 'Azahar update')
+        [void][System.Windows.Forms.MessageBox]::Show("Update failed. Rollback: $rollbackOK. Log: $log", 'Azahar update')
     } catch { }
     exit 1
 }
@@ -172,6 +178,7 @@ backup=""
 old_moved=0
 new_moved=0
 committed=0
+lock=""
 finish() {
     rc=$?
     trap - EXIT
@@ -185,6 +192,7 @@ finish() {
         printf 'Update failed; workspace=%s backup=%s status=%s\n' "$stage" "$backup" "$rc"
         /usr/bin/open -R "$log" || true
     fi
+    if [ -n "$lock" ]; then /bin/rmdir "$lock" || true; fi
     exit "$rc"
 }
 trap finish EXIT
@@ -194,12 +202,18 @@ case "$app" in /*/Azahar.app|/*/azahar.app) ;; *) exit 1;; esac
 parent_dir=$(/usr/bin/dirname "$app")
 [ "$(cd "$parent_dir" && /bin/pwd -P)" = "$parent_dir" ]
 [ -w "$parent_dir" ]
+lock_candidate="$app.yw-update-lock"
+# mkdir is exclusive; do not remove another helper's lock on failure.
+/bin/mkdir "$lock_candidate"
+lock=$lock_candidate
 i=0
 while /bin/kill -0 "$parent" 2>/dev/null; do
     i=$((i+1))
     [ "$i" -lt 120 ] || exit 1
     /bin/sleep 1
 done
+# Conservative: do not modify a bundle while any Azahar is running.
+if /usr/bin/pgrep -x azahar >/dev/null 2>&1; then exit 1; fi
 # Reject unexpected or unsafe names before extracting the trusted release ZIP.
 stage=$(/usr/bin/mktemp -d "$parent_dir/.azahar-yw-update.XXXXXXXX")
 backup="$stage/previous.app"
@@ -237,6 +251,6 @@ old_moved=1
 new_moved=1
 committed=1
 printf 'Update complete; previous app: %s\n' "$backup"
-/usr/bin/open -a "$app" || true
+/usr/bin/open "$app" || true
 )YWUPDATE";
 } // namespace UpdateChecker::Scripts

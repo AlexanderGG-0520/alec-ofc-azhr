@@ -295,7 +295,7 @@ std::optional<QString> UpdateChecker::ArchiveInstallRoot(const QString& executab
          directory.dirName() != QStringLiteral("azahar.app"))) return {};
     const QFileInfo root(directory.absolutePath());
     if (!root.dir().exists() || !QFileInfo(root.absolutePath()).isWritable()) return {};
-    const QString user = QDir::cleanPath(QFileInfo(user_directory).canonicalFilePath());
+    const QString user = QFileInfo(user_directory).canonicalFilePath();
     if (user.isEmpty() || user == root.absoluteFilePath() ||
         user.startsWith(root.absoluteFilePath() + '/')) return {};
 #endif
@@ -325,8 +325,10 @@ bool UpdateChecker::StartArchiveUpdate(const QString& verified_file, const QStri
     environment.insert(QStringLiteral("AZAHAR_YW_UPDATE_ARCHIVE"),
                        QDir::toNativeSeparators(file.absoluteFilePath()));
     environment.insert(QStringLiteral("AZAHAR_YW_UPDATE_ROOT"), QDir::toNativeSeparators(root));
+    const QString canonical_user = QFileInfo(user_directory).canonicalFilePath();
+    if (canonical_user.isEmpty()) return false;
     environment.insert(QStringLiteral("AZAHAR_YW_UPDATE_USER"),
-                       QDir::toNativeSeparators(user_directory));
+                       QDir::toNativeSeparators(canonical_user));
     environment.insert(QStringLiteral("AZAHAR_YW_UPDATE_PID"), QString::number(parent_pid));
     helper.setProcessEnvironment(environment);
     const auto script = QString::fromUtf8(Scripts::windows_portable);
