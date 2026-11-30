@@ -40,7 +40,10 @@
 #include "core/frontend/camera/factory.h"
 #include "core/hle/service/am/am.h"
 #include "core/hle/service/fs/archive.h"
+#include "core/hle/kernel/kernel.h"
 #include "core/hle/service/nfc/nfc.h"
+#include "core/hle/service/nfc/yc_aura_catalog.h"
+#include "core/hle/service/nfc/yc_game_profile.h"
 #include "core/hw/unique_data.h"
 #include "core/loader/loader.h"
 #include "core/savestate.h"
@@ -1097,6 +1100,84 @@ void Java_org_citra_citra_1emu_NativeLibrary_removeAmiibo([[maybe_unused]] JNIEn
     }
 
     nfc->RemoveAmiibo();
+}
+
+
+// Virtual YC files use Android's explicit native-path prefix and app-private storage.
+jobjectArray Java_org_citra_citra_1emu_NativeLibrary_getVirtualYcCatalog(
+    JNIEnv* env, jobject, jlong title_id) {
+    using namespace Service::NFC;
+    const bool yw3 = IsYw3Profile(GetYcGameProfile(static_cast<u64>(title_id)));
+    auto result = env->NewObjectArray(static_cast<jsize>(ywb2_aura_names.size()),
+                                      env->FindClass("java/lang/String"), nullptr);
+    if (!result) return nullptr;
+    for (u16 index = 1; index <= ywb2_aura_names.size(); ++index) {
+        const auto name = Ywb2AuraName(index);
+        const std::string label = std::to_string(AuraNumberForCatalogIndex(index, yw3)) +
+            " | " + std::string(reinterpret_cast<const char*>(name.data()), name.size());
+        auto entry = env->NewStringUTF(label.c_str());
+        if (!entry) return nullptr;
+        env->SetObjectArrayElement(result, index - 1, entry);
+        env->DeleteLocalRef(entry);
+    }
+    return result;
+}
+
+jboolean Java_org_citra_citra_1emu_NativeLibrary_createVirtualYc(
+    JNIEnv* env, jobject, jstring path, jint number, jbyteArray random_uid) {
+    if (!path || !random_uid || number < 0 || number > 65535 ||
+        env->GetArrayLength(random_uid) != 6 || !AndroidUtils::CanUseRawFS()) return JNI_FALSE;
+    const auto file = GetJString(env, path);
+    if (!file.starts_with("!") || FileUtil::Exists(file)) return JNI_FALSE;
+    std::array<jbyte, 6> random{};
+    env->GetByteArrayRegion(random_uid, 0, 6, random.data());
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    std::array<u8, 7> uid{4};
+    std::transform(random.begin(), random.end(), uid.begin() + 1,
+                   [](jbyte byte) { return static_cast<u8>(byte); });
+    const auto tag = Service::NFC::MakeVirtualYcTag(static_cast<u16>(number), uid);
+    return tag && Service::NFC::SaveVirtualYc(file, *tag);
+}
+
+jint Java_org_citra_citra_1emu_NativeLibrary_readVirtualYcAura(
+    JNIEnv* env, jobject, jstring path) {
+    if (!path || !AndroidUtils::CanUseRawFS()) return -1;
+    const auto file = GetJString(env, path);
+    if (!file.starts_with("!")) return -1;
+    const auto tag = Service::NFC::LoadVirtualYc(file);
+    const auto value = tag ? Service::NFC::GetVirtualYcAura(*tag) : std::nullopt;
+    return value ? static_cast<jint>(*value) : -1;
+}
+
+// Protect core lifetime during Android init/shutdown. Never wait for HLE while
+// holding surface_mutex: savestate initialization may acquire it on the emulation thread.
+jstring Java_org_citra_citra_1emu_NativeLibrary_getInsertedVirtualYc(JNIEnv* env, jobject) {
+    std::unique_lock surface_lock(surface_mutex, std::try_to_lock);
+    auto& system = Core::System::GetInstance();
+    if (!surface_lock || stop_run || !system.IsPoweredOn()) return nullptr;
+    std::unique_lock hle_lock(system.Kernel().GetHLELock(), std::try_to_lock);
+    if (!hle_lock) return nullptr;
+    auto nfc = system.ServiceManager().GetService<Service::NFC::Module::Interface>("nfc:u");
+    return nfc ? env->NewStringUTF(nfc->GetInsertedVirtualYcPath().c_str()) : nullptr;
+}
+
+jboolean Java_org_citra_citra_1emu_NativeLibrary_changeVirtualYc(
+    JNIEnv* env, jobject, jstring path, jboolean eject) {
+    if (!AndroidUtils::CanUseRawFS()) return JNI_FALSE;
+    std::unique_lock surface_lock(surface_mutex, std::try_to_lock);
+    auto& system = Core::System::GetInstance();
+    if (!surface_lock || stop_run || !system.IsPoweredOn()) return JNI_FALSE;
+    std::unique_lock hle_lock(system.Kernel().GetHLELock(), std::try_to_lock);
+    if (!hle_lock) return JNI_FALSE;
+    auto nfc = system.ServiceManager().GetService<Service::NFC::Module::Interface>("nfc:u");
+    if (!nfc) return JNI_FALSE;
+    if (eject) {
+        if (!nfc->GetInsertedVirtualYcPath().empty()) nfc->RemoveVirtualYc();
+        return nfc->GetInsertedVirtualYcPath().empty();
+    }
+    if (!path || !nfc->GetInsertedVirtualYcPath().empty()) return JNI_FALSE;
+    const auto file = GetJString(env, path);
+    return file.starts_with("!") && nfc->InsertVirtualYc(file);
 }
 
 // init multiplayer class

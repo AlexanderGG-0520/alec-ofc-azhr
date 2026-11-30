@@ -650,6 +650,12 @@ object NativeLibrary {
 
     external fun removeAmiibo()
 
+    external fun getVirtualYcCatalog(titleId: Long): Array<String>
+    external fun createVirtualYc(path: String, number: Int, randomUid: ByteArray): Boolean
+    external fun readVirtualYcAura(path: String): Int
+    external fun getInsertedVirtualYc(): String?
+    external fun changeVirtualYc(path: String?, eject: Boolean): Boolean
+
     const val SAVESTATE_SLOT_COUNT = 11
     const val QUICKSAVE_SLOT = 0
 
