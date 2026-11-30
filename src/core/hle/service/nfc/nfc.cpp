@@ -2,6 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <array>
 #include <cstdlib>
 #include <string_view>
 #include "common/archives.h"
@@ -21,6 +22,30 @@ namespace {
 // Synthetic Type 2 tag identity for the opt-in raw NFC diagnostic fixture.
 // Not a YC chip dump or a claim about the real medal's format.
 constexpr UniqueSerialNumber diagnostic_raw_uid{0x04, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc};
+constexpr std::size_t raw_page_size = 4;
+constexpr std::size_t raw_page_count = 45;
+
+// A blank NTAG213-sized test image, not a medal. Keep the UID consistent with GetTagInfo.
+constexpr auto diagnostic_raw_memory = [] {
+    std::array<u8, raw_page_size * raw_page_count> data{};
+    data[0] = diagnostic_raw_uid[0];
+    data[1] = diagnostic_raw_uid[1];
+    data[2] = diagnostic_raw_uid[2];
+    data[3] = 0x88 ^ data[0] ^ data[1] ^ data[2];
+    data[4] = diagnostic_raw_uid[3];
+    data[5] = diagnostic_raw_uid[4];
+    data[6] = diagnostic_raw_uid[5];
+    data[7] = diagnostic_raw_uid[6];
+    data[8] = data[4] ^ data[5] ^ data[6] ^ data[7];
+    data[9] = 0x48; // Internal byte
+    data[12] = 0xe1;
+    data[13] = 0x10;
+    data[14] = 0x12; // 144 bytes of NFC user memory
+    data[15] = 0x00;
+    data[16] = 0xfe; // Empty TLV area
+    data[0x29 * raw_page_size + 3] = 0xff; // AUTH0: no protected pages
+    return data;
+}();
 
 TagInfo MakeDiagnosticRawTagInfo() {
     TagInfo info{};
@@ -219,23 +244,47 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
         rb.Push<u32>(0);
         return;
     }
-    // Log only the opcode for the synthetic tag. Never log payload or credentials.
+    // The synthetic fixture supports only read-only FAST_READ; no medal data is generated.
     const auto& command = rp.PopStaticBuffer();
     LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command input_size={} output_size={} timeout_us={}",
               input_size, output_size, timeout);
+
+    Result result = ResultInvalidOperation;
     if (nfc->nfc_mode == CommunicationMode::TrainTag &&
-        nfc->device->GetCurrentState() == DeviceState::TagFound && input_size > 0 &&
-        input_size <= command.size()) {
-        LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command opcode=0x{:02x}", command.front());
+        nfc->device->GetCurrentState() == DeviceState::TagFound) {
+        if (input_size == 0 || input_size != command.size()) {
+            result = ResultInvalidArgument;
+        } else {
+            LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command opcode=0x{:02x}", command.front());
+            result = ResultNotSupported;
+            if (command.front() == 0x3a) {
+                result = ResultInvalidArgument;
+                if (input_size == 3) {
+                    const auto first = static_cast<std::size_t>(command[1]);
+                    const auto last = static_cast<std::size_t>(command[2]);
+                    LOG_DEBUG(Service_NFC, "[NFC-IPC] fast_read first=0x{:02x} last=0x{:02x}",
+                              first, last);
+                    if (first <= last && last < raw_page_count) {
+                        const auto length = (last - first + 1) * raw_page_size;
+                        if (length <= output_size) {
+                            const auto offset = first * raw_page_size;
+                            std::vector<u8> response(diagnostic_raw_memory.begin() + offset,
+                                                     diagnostic_raw_memory.begin() + offset + length);
+                            IPC::RequestBuilder rb = rp.MakeBuilder(2, 2);
+                            rb.Push(ResultSuccess);
+                            rb.Push<u32>(static_cast<u32>(length));
+                            rb.PushStaticBuffer(std::move(response), 0);
+                            LOG_DEBUG(Service_NFC, "[NFC-IPC] fast_read fixture_bytes={}", length);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    // Do not return synthetic success or modify output buffers until a backend exists.
-    // libctru reads the actual transfer size even when the command result is an error.
     IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
-    rb.Push(nfc->nfc_mode == CommunicationMode::TrainTag &&
-                    nfc->device->GetCurrentState() == DeviceState::TagFound
-                ? ResultNotSupported
-                : ResultInvalidOperation);
+    rb.Push(result);
     rb.Push<u32>(0);
 }
 
