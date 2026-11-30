@@ -58,6 +58,8 @@ jobs:
       - name: Test cross-release compiler cache lookup
         shell: bash
         run: bash .github/scripts/test-find-cross-release-ccache.sh
+      - name: Test archive updater control flow
+        run: python3 tools/test-yw-archive-update.py -v
       - name: Validate target, branch, and release policy
         id: version
         shell: bash
@@ -126,6 +128,49 @@ jobs:
           echo "build_target=$build_target" >> "$GITHUB_OUTPUT"
           echo "tag_target=$tag_target" >> "$GITHUB_OUTPUT"
           echo "Version: $version, target: $build_target, publish: $should_publish"
+
+  linux-appimage:
+    if: needs.prepare.outputs.build_target == 'all'
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [appimage, appimage-wayland]
+    container:
+      image: opensauce04/azahar-build-environment:latest
+      options: -u 1001
+    env:
+      OS: linux
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - uses: actions/cache@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: yw-linux-${{ matrix.target }}-${{ github.sha }}
+          restore-keys: |
+            yw-linux-${{ matrix.target }}-
+      - name: Build and test AppImage
+        run: ./.ci/linux.sh
+      - name: Normalize AppImage name
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s build/bundle/azahar.AppImage
+          mkdir -p artifacts
+          cp build/bundle/azahar.AppImage "artifacts/azahar-${VERSION}-linux-${TARGET}.AppImage"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: azahar-${{ env.VERSION }}-linux-${{ matrix.target }}
+          path: artifacts/*.AppImage
+          if-no-files-found: error
 
   windows-msys2:
     if: needs.prepare.outputs.build_target == 'all'
@@ -603,7 +648,7 @@ jobs:
           if-no-files-found: warn
   verify-assets:
     if: needs.prepare.outputs.build_target == 'all'
-    needs: [prepare, windows-msys2, macos-universal, android, aur-validation]
+    needs: [prepare, windows-msys2, macos-universal, android, aur-validation, linux-appimage]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -624,6 +669,8 @@ jobs:
             "azahar-${VERSION}-windows-msys2-installer.exe" \
             "azahar-${VERSION}-windows-msys2.zip" \
             "azahar-${VERSION}-macos-universal.zip" \
+            "azahar-${VERSION}-linux-appimage.AppImage" \
+            "azahar-${VERSION}-linux-appimage-wayland.AppImage" \
             "$APK_ASSET_NAME"; do
             test -s "release-assets/${asset}" || { echo "::error::Missing ${asset}"; exit 1; }
           done
@@ -632,7 +679,7 @@ jobs:
             exit 1
           fi
           test -s "docs/releases/${VERSION}.md" || { echo "::error::Missing release notes"; exit 1; }
-          (cd release-assets && sha256sum *.exe *.zip *.apk > SHA256SUMS.txt)
+          (cd release-assets && sha256sum *.exe *.zip *.apk *.AppImage > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
       - uses: actions/upload-artifact@v7
         with:

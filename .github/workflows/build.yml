@@ -13,6 +13,13 @@ permissions:
   attestations: write
 
 jobs:
+  yw-update-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test archive updater control flow
+        run: python3 tools/test-yw-archive-update.py -v
+
   level256-identity-audit:
     runs-on: ubuntu-latest
     steps:

@@ -117,8 +117,7 @@ object UpdateChecker {
         val assets = release["assets"] as? JsonArray ?: error("Missing release assets")
         val candidates = assets.map { it.jsonObject }.filter {
             val name = it["name"]?.jsonPrimitive?.content.orEmpty()
-            name.endsWith(".apk") && name.contains("vanilla", ignoreCase = true) &&
-                !name.contains("debug", ignoreCase = true)
+            name == "azahar-$tag-android-arm64.apk"
         }
         val asset = candidates.singleOrNull() ?: error("No unique vanilla APK")
         val url = asset["browser_download_url"]?.jsonPrimitive?.content ?: error("Missing URL")
@@ -128,7 +127,9 @@ object UpdateChecker {
         require(size in 1L..1_073_741_824L)
         val initial = URL(url)
         require(initial.protocol == "https" && initial.host == "github.com" &&
-            initial.path.startsWith("/AlexanderGG-0520/alec-ofc-azhr/releases/download/$tag/"))
+            initial.userInfo == null && initial.port in listOf(-1, 443) &&
+            initial.query == null && initial.ref == null &&
+            initial.path == "/AlexanderGG-0520/alec-ofc-azhr/releases/download/$tag/azahar-$tag-android-arm64.apk")
         val directory = File(context.cacheDir, "yw-updates")
         check(directory.isDirectory || directory.mkdirs())
         val temporary = File.createTempFile("download-", ".apk", directory)

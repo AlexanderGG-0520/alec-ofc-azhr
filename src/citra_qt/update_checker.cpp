@@ -167,34 +167,28 @@ std::optional<UpdateChecker::UpdateAsset> UpdateChecker::GetUpdateAsset(
             release.value("tag_name", std::string{}) != tag.toStdString() ||
             !release.contains("assets") || !release["assets"].is_array()) return {};
         const QString variant = QStringLiteral(AZAHAR_YW_UPDATE_VARIANT);
-        QString pattern;
+        QString expected_name;
 #ifdef _WIN32
         if (variant != QStringLiteral("msvc") && variant != QStringLiteral("msys2") &&
             variant != QStringLiteral("mxe")) return {};
-        pattern = QStringLiteral("^azahar-windows-%1-%2%3$")
-                      .arg(variant, QRegularExpression::escape(tag),
-                           kind == InstallKind::WindowsInstaller
-                               ? QStringLiteral("-installer\\.exe")
-                               : QStringLiteral("(?:-portable)?\\.zip"));
+        expected_name = QStringLiteral("azahar-%1-windows-%2%3")
+                            .arg(tag, variant, kind == InstallKind::WindowsInstaller
+                                                   ? QStringLiteral("-installer.exe")
+                                                   : QStringLiteral(".zip"));
 #elif defined(__APPLE__)
         if (kind != InstallKind::Archive) return {};
-        pattern = QStringLiteral("^azahar-macos-universal-%1\\.zip$")
-                      .arg(QRegularExpression::escape(tag));
+        expected_name = QStringLiteral("azahar-%1-macos-universal.zip").arg(tag);
 #else
         if (kind != InstallKind::AppImage ||
             (variant != QStringLiteral("appimage") &&
              variant != QStringLiteral("appimage-wayland"))) return {};
-        const QString suffix = variant == QStringLiteral("appimage-wayland")
-                                   ? QStringLiteral("-wayland") : QString{};
-        pattern = QStringLiteral("^azahar%1(?:-%2)?\\.AppImage$")
-                      .arg(suffix, QRegularExpression::escape(tag));
+        expected_name = QStringLiteral("azahar-%1-linux-%2.AppImage").arg(tag, variant);
 #endif
-        const QRegularExpression filename(pattern, QRegularExpression::CaseInsensitiveOption);
         const QRegularExpression digest_pattern(QStringLiteral("^sha256:[0-9a-fA-F]{64}$"));
         std::optional<UpdateAsset> selected;
         for (const auto& asset : release["assets"]) {
             const QString name = QString::fromStdString(asset.value("name", std::string{}));
-            if (!filename.match(name).hasMatch()) continue;
+            if (name != expected_name) continue;
             if (selected) return {}; // Ambiguous: never guess a binary.
             const QString digest = QString::fromStdString(asset.value("digest", std::string{}));
             const auto size = asset.value("size", qint64{0});
