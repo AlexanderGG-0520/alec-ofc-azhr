@@ -1283,17 +1283,17 @@ static bool CommitBreakpoint(BreakpointType type, VAddr addr, u32 len) {
         return false;
     }
 
-    Breakpoint breakpoint;
+    Breakpoint breakpoint{};
     breakpoint.active = true;
     breakpoint.addr = addr;
     breakpoint.len = len;
-    Core::System::GetInstance().Memory().ReadBlock(*current_process, addr, breakpoint.inst.data(),
-                                                   len);
 
     static constexpr std::array<u8, 4> btrap{0x70, 0x00, 0x20, 0xe1};
     static constexpr std::array<u8, 2> btrap_thumb{0x00, 0xBE};
 
     if (type == BreakpointType::Execute) {
+        Core::System::GetInstance().Memory().ReadBlock(*current_process, addr,
+                                                       breakpoint.inst.data(), len);
         Core::System::GetInstance().Memory().WriteBlock(
             *current_process, addr, (len == 2) ? btrap_thumb.data() : btrap.data(), len);
         ClearAllInstructionCache();
@@ -1681,7 +1681,7 @@ static void Init(u16 port) {
     sockaddr_in saddr_server = {};
     saddr_server.sin_family = AF_INET;
     saddr_server.sin_port = htons(port);
-    saddr_server.sin_addr.s_addr = INADDR_ANY;
+    saddr_server.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
 #ifdef _WIN32
     WSAStartup(MAKEWORD(2, 2), &InitData);
