@@ -96,6 +96,12 @@ public:
          */
         void StartDetection(Kernel::HLERequestContext& ctx);
 
+        /// Raw NFC scanning (0x001F0080).
+        void StartOtherTagScanning(Kernel::HLERequestContext& ctx);
+
+        /// Raw command diagnostic handler (0x00200102); no tag data backend yet.
+        void SendTagCommand(Kernel::HLERequestContext& ctx);
+
         /**
          * NFC::StopDetection service function
          *  Inputs:
