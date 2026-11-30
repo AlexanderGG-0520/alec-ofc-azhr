@@ -294,6 +294,26 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer(u32_le* dst_cmdbuf,
 
             kernel.memory.WriteBlock(dst_process, target_address, data.data(), data.size());
 
+            // WriteBlock returns no transfer status. Report page mapping separately rather than
+            // claiming that a write succeeded based solely on the function returning.
+            if (dst_process.codeset && dst_process.codeset->program_id == 0x00040000001C9C00ULL &&
+                session && session->GetName() == "nfc:u_Server_Server" && CommandID() == 0x20) {
+                bool mapped = static_cast<u64>(target_address) + data.size() <= (1ULL << 32);
+                for (std::size_t offset = 0; mapped && offset < data.size();) {
+                    const auto addr = static_cast<VAddr>(target_address + offset);
+                    mapped = kernel.memory.IsValidVirtualAddress(dst_process, addr);
+                    offset += std::min<std::size_t>(
+                        Memory::CITRA_PAGE_SIZE - (addr & Memory::CITRA_PAGE_MASK),
+                        data.size() - offset);
+                }
+                LOG_DEBUG(Service_NFC,
+                          "[NFC-GUEST-BUFFER] title=0x{:016X} pid={} thread={} cmd=0x{:04X} "
+                          "buffer_id={} address=0x{:08X} size={} mapped={} transfer=unknown",
+                          dst_process.codeset->program_id, dst_process.process_id,
+                          thread ? thread->GetThreadId() : 0, CommandID(),
+                          buffer_info.buffer_id.Value(), target_address, data.size(), mapped);
+            }
+
             dst_cmdbuf[i++] = target_address;
             break;
         }

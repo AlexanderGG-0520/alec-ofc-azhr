@@ -21,6 +21,9 @@ SERVICE_CONSTRUCT_IMPL(Service::NFC::NfcDevice)
 namespace Service::NFC {
 template <class Archive>
 void NfcDevice::serialize(Archive& ar, const unsigned int) {
+    if constexpr (Archive::is_loading::value) {
+        raw_authentication.Reset();
+    }
     ar & tag_in_range_event;
     ar & tag_out_of_range_event;
     ar & is_initalized;
@@ -114,12 +117,14 @@ bool NfcDevice::LoadAmiibo(std::string filename) {
 }
 
 void NfcDevice::UnloadAmiibo() {
+    raw_authentication.Reset();
     is_tag_in_range = false;
     amiibo_filename = "";
     CloseAmiibo();
 }
 
 void NfcDevice::CloseAmiibo() {
+    raw_authentication.Reset();
     if (device_state == DeviceState::NotInitialized || device_state == DeviceState::Initialized ||
         device_state == DeviceState::SearchingForTag || device_state == DeviceState::TagRemoved) {
         return;
@@ -148,6 +153,7 @@ std::shared_ptr<Kernel::Event> NfcDevice::GetDeactivateEvent() const {
 }
 
 void NfcDevice::Initialize() {
+    raw_authentication.Reset();
     device_state = DeviceState::Initialized;
     encrypted_tag.file = {};
     tag.file = {};
@@ -155,6 +161,7 @@ void NfcDevice::Initialize() {
 }
 
 void NfcDevice::Finalize() {
+    raw_authentication.Reset();
     if (device_state == DeviceState::TagMounted) {
         ResetTagScanState();
     }
@@ -186,6 +193,7 @@ Result NfcDevice::StartCommunication() {
 }
 
 Result NfcDevice::StopCommunication() {
+    raw_authentication.Reset();
     const auto connection_result = CheckConnectionState();
     if (connection_result.IsError()) {
         return connection_result;
@@ -241,6 +249,8 @@ Result NfcDevice::StartRawDetection(bool diagnostic_tag) {
         return ResultInvalidOperation;
     }
 
+    raw_authentication.Reset();
+
     // Do not let a pending amiibo timeout remove a raw diagnostic tag.
     system.CoreTiming().UnscheduleEvent(remove_amiibo_event, 0);
     // Raw mode must not reload an amiibo or signal detection without a tag by default.
@@ -262,6 +272,7 @@ Result NfcDevice::StartRawDetection(bool diagnostic_tag) {
 }
 
 Result NfcDevice::StopDetection() {
+    raw_authentication.Reset();
     const auto connection_result = CheckConnectionState();
     if (connection_result.IsError()) {
         return connection_result;

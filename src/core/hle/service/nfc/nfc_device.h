@@ -10,6 +10,7 @@
 
 #include "common/common_types.h"
 #include "core/hle/service/nfc/nfc_results.h"
+#include "core/hle/service/nfc/raw_tag.h"
 #include "core/hle/service/nfc/nfc_types.h"
 #include "core/hle/service/service.h"
 
@@ -36,6 +37,9 @@ public:
     Result StartDetection(TagProtocol allowed_protocol);
     Result StartRawDetection(bool diagnostic_tag);
     Result StopDetection();
+    RawTagAuthentication& RawAuthentication() {
+        return raw_authentication;
+    }
     Result Mount();
     Result MountAmiibo();
     Result PartiallyMount();
@@ -91,6 +95,8 @@ private:
     Core::TimingEventType* remove_amiibo_event = nullptr;
 
     bool is_initalized{};
+    // Volatile RF session state: never serialized or shared with amiibo.
+    RawTagAuthentication raw_authentication{};
     bool is_data_moddified{};
     bool is_app_area_open{};
     bool is_plain_amiibo{};

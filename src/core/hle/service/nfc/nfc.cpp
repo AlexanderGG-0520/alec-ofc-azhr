@@ -14,42 +14,59 @@
 #include "core/hle/service/nfc/nfc.h"
 #include "core/hle/service/nfc/nfc_m.h"
 #include "core/hle/service/nfc/nfc_u.h"
+#include "core/hle/service/nfc/raw_tag.h"
+#include "core/hle/service/nfc/yw3_crypto.h"
 
 SERVICE_CONSTRUCT_IMPL(Service::NFC::Module)
 SERIALIZE_EXPORT_IMPL(Service::NFC::Module)
 
 namespace Service::NFC {
 
+std::optional<RawTagMemory> MakeDiagnosticRawTag(std::string_view profile) {
+    if (profile != "1" && profile != "yc-header" && profile != "yw3-derived" &&
+        profile != "yw3-zero") {
+        return std::nullopt;
+    }
+    RawTagMemory data{};
+    data[0] = 0x04;
+    data[1] = 0x12;
+    data[2] = 0x34;
+    data[3] = 0x88 ^ data[0] ^ data[1] ^ data[2];
+    data[4] = 0x56;
+    data[5] = 0x78;
+    data[6] = 0x9a;
+    data[7] = 0xbc;
+    data[8] = data[4] ^ data[5] ^ data[6] ^ data[7];
+    data[9] = 0x48;
+    data[12] = 0xe1;
+    data[13] = 0x10;
+    data[14] = 0x12;
+    data[16] = 0xfe;
+    data[0x29 * raw_page_size + 3] = 0xff;
+    if (profile == "yc-header" || profile == "yw3-derived" || profile == "yw3-zero") {
+        constexpr std::array<u8, 12> header{0xf5, 0x10, 0x12, 0x00, 0x42, 0x41,
+                                            0x42, 0x4f, 0x00, 0x01, 0x00, 0x01};
+        std::copy(header.begin(), header.end(), data.begin() + 12);
+    }
+    if (profile == "yw3-derived" || profile == "yw3-zero") {
+        // Synthetic protection settings; the remaining payload is not a real medal.
+        data[0x29 * raw_page_size + 3] = 6;
+        data[0x2a * raw_page_size] = 0x80;
+    }
+    if (profile == "yw3-zero") {
+        const std::array<u8, 7> uid{data[0], data[1], data[2], data[4], data[5], data[6], data[7]};
+        const std::array<u8, 48> plaintext{}; // Zero sums produce zero checksums in all 3 blocks.
+        const auto ciphertext = Yw3Crypt(DeriveYw3Keys(uid), plaintext);
+        std::copy(ciphertext.begin(), ciphertext.end(), data.begin() + 6 * raw_page_size);
+    }
+    return data;
+}
+
+
 namespace {
 // Synthetic Type 2 tag identity for the opt-in raw NFC diagnostic fixture.
 // Not a YC chip dump or a claim about the real medal's format.
 constexpr UniqueSerialNumber diagnostic_raw_uid{0x04, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc};
-constexpr std::size_t raw_page_size = 4;
-constexpr std::size_t raw_page_count = 45;
-
-// A blank NTAG213-sized test image, not a medal. Keep the UID consistent with GetTagInfo.
-constexpr auto diagnostic_raw_memory = [] {
-    std::array<u8, raw_page_size * raw_page_count> data{};
-    data[0] = diagnostic_raw_uid[0];
-    data[1] = diagnostic_raw_uid[1];
-    data[2] = diagnostic_raw_uid[2];
-    data[3] = 0x88 ^ data[0] ^ data[1] ^ data[2];
-    data[4] = diagnostic_raw_uid[3];
-    data[5] = diagnostic_raw_uid[4];
-    data[6] = diagnostic_raw_uid[5];
-    data[7] = diagnostic_raw_uid[6];
-    data[8] = data[4] ^ data[5] ^ data[6] ^ data[7];
-    data[9] = 0x48; // Internal byte
-    data[12] = 0xe1;
-    data[13] = 0x10;
-    data[14] = 0x12; // 144 bytes of NFC user memory
-    data[15] = 0x00;
-    data[16] = 0xfe; // Empty TLV area
-    data[0x29 * raw_page_size + 3] = 0xff; // AUTH0: no protected pages
-    return data;
-}();
-
-using RawTagMemory = std::array<u8, raw_page_size * raw_page_count>;
 
 struct RawTagImage {
     RawTagMemory memory{};
@@ -60,6 +77,19 @@ UniqueSerialNumber RawTagUid(const RawTagMemory& memory) {
     return {memory[0], memory[1], memory[2], memory[4], memory[5], memory[6], memory[7]};
 }
 
+// Credentials are opt-in diagnostics only, never logged or inferred from guest input.
+const std::optional<RawTagCredentials>& GetDiagnosticCredentials() {
+    static const auto credentials = []() -> std::optional<RawTagCredentials> {
+        const char* pwd = std::getenv("AZAHAR_NFC_TEST_PWD");
+        const char* pack = std::getenv("AZAHAR_NFC_TEST_PACK");
+        if (!pwd || !pack) {
+            return std::nullopt;
+        }
+        return ParseDiagnosticRawCredentials(pwd, pack);
+    }();
+    return credentials;
+}
+
 // Select an immutable, process-local image on first use. A configured but invalid
 // file must not silently fall back to a synthetic tag. Restart to change images.
 const std::optional<RawTagImage>& GetRawTagImage() {
@@ -67,16 +97,12 @@ const std::optional<RawTagImage>& GetRawTagImage() {
         const char* path = std::getenv("AZAHAR_NFC_RAW_TAG_FILE");
         if (path != nullptr && *path != '\0') {
             RawTagImage imported{};
-            FileUtil::IOFile file(path, "rb");
-            if (!file.IsOpen() || file.GetSize() != imported.memory.size() ||
-                file.ReadBytes(imported.memory.data(), imported.memory.size()) !=
-                    imported.memory.size()) {
+            const auto status = ReadRawTagImageFile(path, imported.memory);
+            if (status == RawTagFileResult::ReadError) {
                 LOG_ERROR(Service_NFC, "[NFC-IPC] raw tag image must be exactly 180 readable bytes");
                 return std::nullopt;
             }
-            const auto& data = imported.memory;
-            if (data[3] != (0x88 ^ data[0] ^ data[1] ^ data[2]) ||
-                data[8] != (data[4] ^ data[5] ^ data[6] ^ data[7])) {
+            if (status == RawTagFileResult::InvalidUid) {
                 LOG_ERROR(Service_NFC, "[NFC-IPC] raw tag image UID check bytes do not match");
                 return std::nullopt;
             }
@@ -85,8 +111,10 @@ const std::optional<RawTagImage>& GetRawTagImage() {
             return imported;
         }
         const char* fixture = std::getenv("AZAHAR_NFC_TEST_TAG");
-        if (fixture != nullptr && std::string_view{fixture} == "1") {
-            return RawTagImage{diagnostic_raw_memory, false};
+        if (fixture != nullptr) {
+            if (auto memory = MakeDiagnosticRawTag(fixture)) {
+                return RawTagImage{std::move(*memory), false};
+            }
         }
         return std::nullopt;
     }();
@@ -209,6 +237,7 @@ void Module::Interface::Disconnect(Kernel::HLERequestContext& ctx) {
 
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
     if (nfc->nfc_mode == CommunicationMode::TrainTag) {
+        nfc->device->RawAuthentication().Reset();
         // YWB2 disconnects before connecting. Treat an already idle adapter as stopped.
         CommunicationState status{};
         const auto result = nfc->device->GetCommunicationStatus(status);
@@ -305,28 +334,62 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
         } else {
             LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command opcode=0x{:02x}", command.front());
             result = ResultNotSupported;
-            if (command.front() == 0x3a) {
+            if (command.front() == 0x1b) {
+                // Explicit opt-in, synthetic YC fixture only; log no authentication bytes.
+                const char* compare = std::getenv("AZAHAR_NFC_COMPARE_YW3");
+                const char* fixture = std::getenv("AZAHAR_NFC_TEST_TAG");
+                if (!image->imported && compare && std::string_view{compare} == "1" && fixture &&
+                    std::string_view{fixture} == "yc-header" && command.size() == 5) {
+                    LOG_INFO(Service_NFC, "[NFC-YW3-COMPARE] match={}",
+                             Yw3PasswordMatches(RawTagUid(image->memory), command));
+                }
+                auto credentials = image->imported ? std::nullopt : GetDiagnosticCredentials();
+                if (!image->imported && fixture && (std::string_view{fixture} == "yw3-derived" ||
+                                                    std::string_view{fixture} == "yw3-zero")) {
+                    const auto keys = DeriveYw3Keys(RawTagUid(image->memory));
+                    credentials = RawTagCredentials{keys.pwd, {0xbe, 0xef}};
+                }
+                const auto auth = nfc->device->RawAuthentication().Authenticate(
+                    command, output_size, credentials);
+                switch (auth.status) {
+                case RawAuthStatus::InvalidArgument:
+                    result = ResultInvalidArgument;
+                    break;
+                case RawAuthStatus::Unavailable:
+                    result = ResultNotSupported;
+                    break;
+                case RawAuthStatus::Failed:
+                    result = ResultOperationFailed;
+                    break;
+                case RawAuthStatus::Success: {
+                    IPC::RequestBuilder rb = rp.MakeBuilder(2, 2);
+                    rb.Push(ResultSuccess);
+                    rb.Push<u32>(2);
+                    rb.PushStaticBuffer(std::vector<u8>(auth.pack.begin(), auth.pack.end()), 0);
+                    return;
+                }
+                }
+            } else if (command.front() == 0x3a) {
                 result = ResultInvalidArgument;
                 if (input_size == 3) {
                     const auto first = static_cast<std::size_t>(command[1]);
                     const auto last = static_cast<std::size_t>(command[2]);
                     LOG_DEBUG(Service_NFC, "[NFC-IPC] fast_read first=0x{:02x} last=0x{:02x}",
                               first, last);
-                    if (first <= last && last < raw_page_count) {
-                        const auto length = (last - first + 1) * raw_page_size;
-                        if (length <= output_size) {
-                            const auto offset = first * raw_page_size;
-                            const auto& memory = image->memory;
-                            std::vector<u8> response(memory.begin() + offset,
-                                                     memory.begin() + offset + length);
-                            IPC::RequestBuilder rb = rp.MakeBuilder(2, 2);
-                            rb.Push(ResultSuccess);
-                            rb.Push<u32>(static_cast<u32>(length));
-                            rb.PushStaticBuffer(std::move(response), 0);
-                            LOG_DEBUG(Service_NFC, "[NFC-IPC] fast_read bytes={} source={}", length,
-                                      image->imported ? "file" : "fixture");
-                            return;
-                        }
+                    const bool authenticated = nfc->device->RawAuthentication().IsAuthenticated();
+                    if (last < raw_page_count && first <= last &&
+                        RawTagReadProtected(image->memory, last, authenticated)) {
+                        result = ResultOperationFailed;
+                    } else if (auto response = RawTagFastRead(image->memory, first, last,
+                                                              output_size, authenticated)) {
+                        const auto length = response->size();
+                        IPC::RequestBuilder rb = rp.MakeBuilder(2, 2);
+                        rb.Push(ResultSuccess);
+                        rb.Push<u32>(static_cast<u32>(length));
+                        rb.PushStaticBuffer(std::move(*response), 0);
+                        LOG_DEBUG(Service_NFC, "[NFC-IPC] fast_read bytes={} source={}", length,
+                                  image->imported ? "file" : "fixture");
+                        return;
                     }
                 }
             }

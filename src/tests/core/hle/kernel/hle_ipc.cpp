@@ -3,6 +3,12 @@
 // Refer to the license.txt file included.
 
 #include <catch2/catch_test_macros.hpp>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include "common/file_util.h"
+#include "common/logging/backend.h"
+#include "common/logging/filter.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/ipc.h"
@@ -399,3 +405,64 @@ TEST_CASE("HLERequestContext::WriteToOutgoingCommandBuffer", "[core][kernel]") {
 }
 
 } // namespace Kernel
+
+// Run separately: this integration test initializes the process-global logging backend.
+TEST_CASE("NFC response buffer logging is scoped and preserves IPC writes", "[.][nfc-buffer]") {
+    const auto root = std::filesystem::temp_directory_path() / "azahar-nfc-buffer-test";
+    std::filesystem::create_directories(root);
+    FileUtil::SetUserPath(root.string() + "/");
+    Common::Log::Initialize("nfc-buffer.log");
+    Common::Log::Filter debug_filter;
+    debug_filter.ParseFilterString("*:Critical Service.NFC:Debug");
+    Common::Log::SetGlobalFilter(debug_filter);
+    Common::Log::Start();
+
+    Core::Timing timing(1, 100);
+    Core::System system;
+    Memory::MemorySystem memory{system};
+    Kernel::KernelSystem kernel(memory, timing, [] {}, Kernel::MemoryMode::NewProd, 1);
+    const auto transfer = [&](u64 title, const char* port, u16 command, VAddr address) {
+        auto [server, client] = kernel.CreateSessionPair(port);
+        Kernel::HLERequestContext context(kernel, std::move(server), nullptr);
+        auto process = kernel.CreateProcess(kernel.CreateCodeSet("test", title));
+        auto mem = std::make_shared<BufferMem>(Memory::CITRA_PAGE_SIZE);
+        MemoryRef buffer{mem};
+        REQUIRE(process->vm_manager.MapBackingMemory(address, buffer, Memory::CITRA_PAGE_SIZE,
+                                                      Kernel::MemoryState::Private)
+                    .Code() == ResultSuccess);
+        std::vector<u8> data(24, 0xA5);
+        context.AddStaticBuffer(0, data);
+        auto* in = context.CommandBuffer();
+        in[0] = IPC::MakeHeader(command, 2, 2);
+        in[1] = 0;
+        in[2] = 24;
+        in[3] = IPC::StaticBufferDesc(data.size(), 0);
+        in[4] = 0;
+        std::array<u32_le, IPC::COMMAND_BUFFER_LENGTH + 2> out{};
+        out[IPC::COMMAND_BUFFER_LENGTH] = IPC::StaticBufferDesc(180, 0);
+        out[IPC::COMMAND_BUFFER_LENGTH + 1] = address;
+        REQUIRE(context.WriteToOutgoingCommandBuffer(out.data(), *process) == ResultSuccess);
+        CHECK(static_cast<u32>(out[4]) == address);
+        CHECK(std::equal(data.begin(), data.end(), mem->Vector().begin()));
+    };
+    constexpr u64 title = 0x00040000001C9C00ULL;
+    transfer(title, "nfc:u_Server", 0x20, 0x10000000);
+    transfer(title + 1, "nfc:u_Server", 0x20, 0x10001000);
+    transfer(title, "nfc:u_Server", 0x11, 0x10002000);
+    transfer(title, "nfc:m_Server", 0x20, 0x10003000);
+    Common::Log::Filter disabled_filter;
+    disabled_filter.ParseFilterString("*:Critical");
+    Common::Log::SetGlobalFilter(disabled_filter);
+    transfer(title, "nfc:u_Server", 0x20, 0x10004000);
+    Common::Log::Stop();
+
+    std::ifstream file(root / "log/nfc-buffer.log");
+    const std::string log{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    const auto found = log.find("[NFC-GUEST-BUFFER]");
+    REQUIRE(found != std::string::npos);
+    CHECK(log.find("address=0x10000000 size=24", found) != std::string::npos);
+    CHECK(log.find("address=0x10001000") == std::string::npos);
+    CHECK(log.find("address=0x10002000") == std::string::npos);
+    CHECK(log.find("address=0x10003000") == std::string::npos);
+    CHECK(log.find("address=0x10004000") == std::string::npos);
+}
