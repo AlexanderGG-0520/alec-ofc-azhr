@@ -89,6 +89,8 @@ jobs:
           chown -R builder:builder /home/builder/azahar-yw
       - name: Build signed-repository input
         shell: bash
+        env:
+          VERSION: ${{ needs.resolve-release.outputs.version }}
         run: |
           set -euo pipefail
           # The source repository can be private. Use the checked-out commit
@@ -98,6 +100,7 @@ jobs:
           sudo -H -u builder env \
             AZAHAR_YW_SOURCE_REPO="file://$GITHUB_WORKSPACE" \
             AZAHAR_YW_SOURCE_REF="commit=$source_sha" \
+            AZAHAR_YW_RELEASE_TAG="$VERSION" \
             bash -c 'cd /home/builder/azahar-yw && makepkg --syncdeps --noconfirm --cleanbuild'
           # makepkg also emits azahar-yw-git-debug by default.
           # Publish only the real package, not the debug-symbol package.
