@@ -99,7 +99,7 @@ public:
         /// Raw NFC scanning (0x001F0080).
         void StartOtherTagScanning(Kernel::HLERequestContext& ctx);
 
-        /// Raw command diagnostic handler (0x00200102); no tag data backend yet.
+        /// Raw command handler (0x00200102); diagnostic FAST_READ only.
         void SendTagCommand(Kernel::HLERequestContext& ctx);
 
         /**
