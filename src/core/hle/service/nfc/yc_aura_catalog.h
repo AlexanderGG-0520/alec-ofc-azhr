@@ -9,7 +9,8 @@
 namespace Service::NFC {
 
 // YWB2 Japanese master numbers, independently matched to the owner's Phase 16 TSV.
-// These are names, not an assertion of NFC unlock eligibility or YW3 compatibility.
+// Phase 23 matched numbers 1..96 to YW3; the final name uses a different ID there.
+// Catalog membership does not establish NFC unlock eligibility.
 inline constexpr std::array<std::u8string_view, 97> ywb2_aura_names{
     u8"しゃくねつ", // 1
     u8"極・しゃくねつ", // 2
@@ -113,6 +114,24 @@ inline constexpr std::array<std::u8string_view, 97> ywb2_aura_names{
 constexpr std::u8string_view Ywb2AuraName(u16 number) {
     return number > 0 && number <= ywb2_aura_names.size() ? ywb2_aura_names[number - 1]
                                                           : std::u8string_view{};
+}
+
+// Use a stable one-based catalog index, not a raw payload number, for UI selection.
+constexpr u16 AuraNumberForCatalogIndex(u16 index, bool yw3) {
+    if (index == 0 || index > ywb2_aura_names.size()) {
+        return 0;
+    }
+    return yw3 && index == 97 ? 999 : index;
+}
+
+constexpr std::u8string_view Yw3AuraName(u16 number) {
+    return number == 999 ? Ywb2AuraName(97)
+                        : number <= 96 ? Ywb2AuraName(number) : std::u8string_view{};
+}
+
+constexpr bool IsYw3AuraUnlockVerified(u16 number) {
+    // Only Sukiyaki has been exercised at runtime.
+    return number == 82;
 }
 
 constexpr bool IsYwb2AuraUnlockVerified(u16 number) {

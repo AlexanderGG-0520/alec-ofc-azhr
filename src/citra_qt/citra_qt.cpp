@@ -1172,9 +1172,9 @@ void GMainWindow::ConnectMenuEvents() {
         dialog->resize(640, 480);
         auto* layout = new QVBoxLayout(dialog);
         auto* description = new QLabel(
-            tr("Manage your virtual chips here. Sky, Earth, Adventure and Shadow have been "
-               "verified in YWB2. YW3 is experimental: use raw numbers to test its NFC "
-               "behavior. Names in the library are YWB2 references only."), dialog);
+            tr("The YW3 and YWB2 catalogs share names and numbers 1–96. Sealing uses "
+               "999 in YW3 and 97 in YWB2. Only selected Yo-ki have been tested in-game. "
+               "Saved chips retain their original raw number."), dialog);
         description->setWordWrap(true);
         layout->addWidget(description);
         auto* game_profile = new QLabel(dialog);
@@ -1192,7 +1192,7 @@ void GMainWindow::ConnectMenuEvents() {
                 game = tr("YW3 Tempura (experimental)");
                 break;
             case YcGameProfile::Yw3Sukiyaki:
-                game = tr("YW3 Sukiyaki (experimental)");
+                game = tr("YW3 Sukiyaki (Sky verified)");
                 break;
             case YcGameProfile::Ywb2Sword:
                 game = tr("YWB2 Sword (not yet verified)");
@@ -1207,20 +1207,32 @@ void GMainWindow::ConnectMenuEvents() {
             game_profile->setText(tr("Running game: %1").arg(game));
         };
 
-        const auto aura_label = [this](u16 value) {
+        auto* catalog = new QComboBox(dialog);
+        catalog->addItem(tr("YWB2 catalog"), false);
+        catalog->addItem(tr("YW3 catalog"), true);
+        layout->addWidget(catalog);
+        const auto aura_label = [this, catalog](u16 value) {
             if (value == 0) {
                 return tr("Consumed / empty");
             }
-            const auto name = Service::NFC::Ywb2AuraName(value);
+            const bool yw3 = catalog->currentData().toBool();
+            const auto name = yw3 ? Service::NFC::Yw3AuraName(value)
+                                  : Service::NFC::Ywb2AuraName(value);
             if (name.empty()) {
+                if ((yw3 && value == 97) || (!yw3 && value == 999)) {
+                    return tr("Sealing (other game's number; compatibility unverified)");
+                }
                 return tr("Unknown Yo-ki %1").arg(value);
             }
             const QString japanese = QString::fromUtf8(reinterpret_cast<const char*>(name.data()),
                                                         static_cast<int>(name.size()));
-            if (Service::NFC::IsYwb2AuraUnlockVerified(value)) {
-                return tr("%1 (verified in YWB2)").arg(japanese);
+            if (yw3 && Service::NFC::IsYw3AuraUnlockVerified(value)) {
+                return tr("%1 (verified in Sukiyaki)").arg(japanese);
             }
-            if (Service::NFC::IsYwb2AuraOutsidePublicList(value)) {
+            if (!yw3 && Service::NFC::IsYwb2AuraUnlockVerified(value)) {
+                return tr("%1 (verified in Magnum)").arg(japanese);
+            }
+            if (!yw3 && Service::NFC::IsYwb2AuraOutsidePublicList(value)) {
                 return tr("%1 (unlock eligibility unknown)").arg(japanese);
             }
             return tr("%1 (unverified)").arg(japanese);
@@ -1259,22 +1271,27 @@ void GMainWindow::ConnectMenuEvents() {
         auto* raw_number = new QSpinBox(create_group);
         raw_number->setRange(0, 65535);
         raw_number->setValue(82);
-        raw_number->setToolTip(tr("16-bit payload field; this is not a verified YW3 master ID."));
-        raw_mode->setChecked(Service::NFC::IsYw3Profile(
-            Service::NFC::GetYcGameProfile(game_title_id)));
-        const auto populate_auras = [aura, aura_label, create, raw_mode](const QString& query) {
+        raw_number->setToolTip(tr("Experimental 16-bit payload field; not all values are valid."));
+        const auto populate_auras = [aura, aura_label, create, raw_mode, catalog](const QString& query) {
             const QVariant previous = aura->currentData();
             const QString filter = query.trimmed();
             const QSignalBlocker blocker(aura);
             aura->clear();
             for (int i = 1; i <= static_cast<int>(Service::NFC::ywb2_aura_names.size()); ++i) {
-                const QString label = aura_label(static_cast<u16>(i));
+                const u16 number = Service::NFC::AuraNumberForCatalogIndex(
+                    static_cast<u16>(i), catalog->currentData().toBool());
+                const QString label = aura_label(number);
                 if (filter.isEmpty() || label.contains(filter, Qt::CaseInsensitive) ||
-                    QString::number(i).contains(filter)) {
-                    aura->addItem(QStringLiteral("%1 — %2").arg(i).arg(label), i);
+                    QString::number(number).contains(filter)) {
+                    aura->addItem(QStringLiteral("%1 — %2").arg(number).arg(label), number);
                 }
             }
-            const int restored = previous.isValid() ? aura->findData(previous) : aura->findData(82);
+            const u16 previous_number = static_cast<u16>(previous.toUInt());
+            const u16 wanted = previous_number == 97 || previous_number == 999
+                                   ? Service::NFC::AuraNumberForCatalogIndex(
+                                         97, catalog->currentData().toBool())
+                                   : previous.isValid() ? previous_number : 82;
+            const int restored = aura->findData(wanted);
             if (restored >= 0) {
                 aura->setCurrentIndex(restored);
             }
@@ -1293,7 +1310,7 @@ void GMainWindow::ConnectMenuEvents() {
         connect(search, &QLineEdit::textChanged, dialog, populate_auras);
         form->addRow(tr("Chip name"), name);
         form->addRow(tr("Search"), search);
-        form->addRow(tr("Yo-ki (YWB2 catalog)"), aura);
+        form->addRow(tr("Yo-ki"), aura);
         form->addRow(raw_mode);
         form->addRow(tr("Raw Yo-ki number"), raw_number);
         form->addRow(create);
@@ -1348,7 +1365,7 @@ void GMainWindow::ConnectMenuEvents() {
                     const auto value = tag ? Service::NFC::GetVirtualYcAura(*tag) : std::nullopt;
                     const QString state = !value ? tr("Unknown or incomplete") :
                                           *value == 0 ? aura_label(0) :
-                                          tr("ID %1 — YWB2 reference: %2")
+                                          tr("ID %1 — %2")
                                               .arg(*value).arg(aura_label(*value));
                     auto* item = new QListWidgetItem(
                         tr("%1 — %2").arg(file.completeBaseName(), state), chips);
@@ -1534,9 +1551,27 @@ void GMainWindow::ConnectMenuEvents() {
         // Keep insertion controls in sync across game start, pause, and shutdown.
         auto* state_timer = new QTimer(dialog);
         connect(state_timer, &QTimer::timeout, dialog, update_controls);
+        connect(catalog, qOverload<int>(&QComboBox::currentIndexChanged), dialog,
+                [populate_auras, search, refresh] {
+                    populate_auras(search->text());
+                    refresh();
+                });
+        const auto sync_catalog = [this, catalog] {
+            using Service::NFC::YcGameProfile;
+            const auto profile = emu_thread && system.IsPoweredOn()
+                                     ? Service::NFC::GetYcGameProfile(game_title_id)
+                                     : YcGameProfile::Unknown;
+            const bool known = profile != YcGameProfile::Unknown;
+            if (known) {
+                catalog->setCurrentIndex(Service::NFC::IsYw3Profile(profile) ? 1 : 0);
+            }
+            catalog->setEnabled(!known);
+        };
         connect(state_timer, &QTimer::timeout, dialog, update_game_profile);
+        connect(state_timer, &QTimer::timeout, dialog, sync_catalog);
         state_timer->start(500);
 
+        sync_catalog();
         update_game_profile();
         refresh();
         dialog->show();

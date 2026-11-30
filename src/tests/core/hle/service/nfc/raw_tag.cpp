@@ -473,3 +473,37 @@ TEST_CASE("Diagnostic raw NFC authentication and read protection", "[core][nfc][
     tag[0x2a * 4] = 0; // write-only protection does not prevent reading
     CHECK(RawTagFastRead(tag, 4, 4, 4, false));
 }
+
+
+TEST_CASE("YW3 and YWB2 catalogs share names but not the sealing number", "[core][nfc][raw]") {
+    using namespace Service::NFC;
+    for (u16 index = 1; index <= 96; ++index) {
+        CHECK(AuraNumberForCatalogIndex(index, true) == index);
+        CHECK(AuraNumberForCatalogIndex(index, false) == index);
+        CHECK(Yw3AuraName(index) == Ywb2AuraName(index));
+    }
+    CHECK(AuraNumberForCatalogIndex(97, true) == 999);
+    CHECK(AuraNumberForCatalogIndex(97, false) == 97);
+    CHECK(Yw3AuraName(999) == Ywb2AuraName(97));
+    CHECK(Yw3AuraName(97).empty());
+    CHECK(Ywb2AuraName(999).empty());
+    CHECK(Yw3AuraName(0).empty());
+    CHECK(Yw3AuraName(998).empty());
+    CHECK(Yw3AuraName(1000).empty());
+    CHECK(AuraNumberForCatalogIndex(0, true) == 0);
+    CHECK(AuraNumberForCatalogIndex(98, false) == 0);
+    CHECK(IsYw3AuraUnlockVerified(82));
+    CHECK_FALSE(IsYw3AuraUnlockVerified(999));
+    constexpr std::array<u8, 7> uid{4, 1, 2, 3, 4, 5, 6};
+    const auto tag = MakeVirtualYcTag(999, uid);
+    REQUIRE(tag);
+    CHECK(GetVirtualYcAura(*tag) == 999);
+    std::array<u8, 48> encrypted{};
+    std::copy_n(tag->begin() + 24, encrypted.size(), encrypted.begin());
+    const auto plain = Yw3Crypt(DeriveYw3Keys(uid), encrypted);
+    CHECK(Yw3ChecksumsValid(plain));
+    CHECK(plain[0x1c] == 0x03);
+    CHECK(plain[0x1d] == 0xe7);
+    CHECK(plain[0x2c] == 0x03);
+    CHECK(plain[0x2d] == 0xe7);
+}
