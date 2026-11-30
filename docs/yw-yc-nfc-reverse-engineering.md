@@ -474,3 +474,8 @@ Android のゲーム内 amiibo メニューに独立した仮想YC管理画面�
 ### Phase 26.1–26.2: Android / Qt の検証付き更新
 
 Android vanilla は公開リリースの一意な vanilla APK を取得し、HTTPS リダイレクト先・サイズ・GitHub SHA-256 digest・パッケージ ID・versionCode・既存署名との一致を検証する。OS のインストール許可・標準インストーラーを使用し、Google Play flavor は自己更新しない。Qt は Qt Network の TLS 検証を利用し、同じリポジトリの公開リリースからビルド時 TARGET に一致するファイルを一意に選択し、サイズと SHA-256 を検証する。digest が欠損したファイルや名前が曖昧なファイルは更新しない。Windows インストーラー版は正常終了後に OS で検証済みインストーラーを開き、利用者が既存のインストール先を確認する。Linux AppImage は元・新ファイルの形式を確認し、一意な旧版バックアップを残して QSaveFile で原子的に置換する。再起動は手動。Portable ZIP と macOS universal ZIP は検証済みファイルの保存までで、自動展開・置換は未実装。Arch はビルド時に通知機能を無効化する。公開済み配布ファイル名・digest・Qt TLS backend の実配布状況、OS別ビルド、失敗・キャンセル時の実動作は未確認。バージョン比較の Catch2 回帰テストを追加した。
+
+
+### Phase 26.3: Portable / macOS ZIP の更新ヘルパー
+
+Windows portable では現在の azahar.exe のディレクトリを維持する。検証済み ZIP を同一ボリュームの専用 staging に展開し、パストラバーサル・重複・不正な Windows 名・symlink/reparse point・過大展開を拒否する。user ディレクトリと実際のユーザーデータのパスを更新対象から除外し、配布物が触れるファイルだけをバックアップして移動する。失敗時は逆順に戻し、ログとバックアップを残す。既存の余分なファイルや旧版のみのファイルは削除しない。macOS は書き込み可能な Azahar.app/azahar.app を対象にし、ditto 展開と codesign 検証後、同一ボリュームで旧 bundle をバックアップして置換する。bundle 内のユーザーデータは自動更新対象外。いずれも別プロセスが親 PID の終了を待ってから処理し、成功時に再起動を試行する。昇格・強制終了なし。条件不適合時は ZIP の手動更新へフォールバック。途中で OS が落ちた場合の自動ジャーナル復旧・起動後クラッシュの自動ロールバック・旧ファイルの自動清掃は未実装。Windows PowerShell / macOS 実機・実配布ZIPでの確認が必要。

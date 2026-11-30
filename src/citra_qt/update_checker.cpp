@@ -19,12 +19,15 @@
 #include <QSaveFile>
 #include <QTimer>
 #include <QRegularExpression>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QUuid>
 #include <json.hpp>
 #include "common/logging/log.h"
 #include "common/scm_rev.h"
 #include "common/yw_update_version.h"
 #include "update_checker.h"
+#include "yw_update_scripts.h"
 
 namespace {
 constexpr auto repository_path = "/AlexanderGG-0520/alec-ofc-azhr/releases/download/";
@@ -269,6 +272,81 @@ bool UpdateChecker::InstallAppImage(const QString& verified_file, const QString&
         if (!progress(written, input.size())) return false;
     }
     return written == input.size() && output.commit();
+#else
+    return false;
+#endif
+}
+
+std::optional<QString> UpdateChecker::ArchiveInstallRoot(const QString& executable,
+                                                         const QString& user_directory) {
+#if defined(_WIN32) || defined(__APPLE__)
+    const QFileInfo exe(executable);
+    if (!exe.isFile() || exe.isSymLink() || exe.canonicalFilePath().isEmpty()) return {};
+    QDir directory(exe.absolutePath());
+#ifdef _WIN32
+    if (exe.fileName().compare(QStringLiteral("azahar.exe"), Qt::CaseInsensitive) != 0 ||
+        QFileInfo::exists(directory.filePath(QStringLiteral("uninst.exe"))) ||
+        directory.isRoot() || !QFileInfo(directory.absolutePath()).isWritable()) return {};
+#else
+    if (exe.fileName() != QStringLiteral("azahar") || directory.dirName() != QStringLiteral("MacOS") ||
+        !directory.cdUp() || directory.dirName() != QStringLiteral("Contents") ||
+        !directory.cdUp() ||
+        (directory.dirName() != QStringLiteral("Azahar.app") &&
+         directory.dirName() != QStringLiteral("azahar.app"))) return {};
+    const QFileInfo root(directory.absolutePath());
+    if (!root.dir().exists() || !QFileInfo(root.absolutePath()).isWritable()) return {};
+    const QString user = QDir::cleanPath(QFileInfo(user_directory).canonicalFilePath());
+    if (user.isEmpty() || user == root.absoluteFilePath() ||
+        user.startsWith(root.absoluteFilePath() + '/')) return {};
+#endif
+    const QFileInfo root_info(directory.absolutePath());
+    if (root_info.isSymLink() || root_info.canonicalFilePath() != root_info.absoluteFilePath() ||
+        user_directory.isEmpty() || !QFileInfo(user_directory).isDir()) return {};
+    return directory.absolutePath();
+#else
+    return {};
+#endif
+}
+
+bool UpdateChecker::StartArchiveUpdate(const QString& verified_file, const QString& root,
+                                       const QString& user_directory, qint64 parent_pid) {
+#if defined(_WIN32) || defined(__APPLE__)
+    const QFileInfo file(verified_file);
+    if (!file.isFile() || file.isSymLink() || parent_pid <= 0 ||
+        !QFileInfo(root).isDir()) return false;
+    QProcess helper;
+    helper.setWorkingDirectory(file.absolutePath());
+#ifdef _WIN32
+    const QString powershell = QDir(qEnvironmentVariable("SystemRoot")).filePath(
+        QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe"));
+    if (!QFileInfo(powershell).isFile()) return false;
+    // No interpolation of paths into code. Supply data through the child environment.
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("AZAHAR_YW_UPDATE_ARCHIVE"),
+                       QDir::toNativeSeparators(file.absoluteFilePath()));
+    environment.insert(QStringLiteral("AZAHAR_YW_UPDATE_ROOT"), QDir::toNativeSeparators(root));
+    environment.insert(QStringLiteral("AZAHAR_YW_UPDATE_USER"),
+                       QDir::toNativeSeparators(user_directory));
+    environment.insert(QStringLiteral("AZAHAR_YW_UPDATE_PID"), QString::number(parent_pid));
+    helper.setProcessEnvironment(environment);
+    const auto script = QString::fromUtf8(Scripts::windows_portable);
+    const QByteArray utf16(reinterpret_cast<const char*>(script.utf16()),
+                           script.size() * static_cast<qsizetype>(sizeof(char16_t)));
+    helper.setProgram(powershell);
+    helper.setArguments({QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
+                         QStringLiteral("-EncodedCommand"), QString::fromLatin1(utf16.toBase64())});
+#else
+    const QString script_path = file.dir().filePath(QStringLiteral("apply-update.sh"));
+    if (QFileInfo::exists(script_path) || QFileInfo(script_path).isSymLink()) return false;
+    QSaveFile script(script_path);
+    script.setDirectWriteFallback(false);
+    const QByteArray contents(Scripts::mac_bundle);
+    if (!script.open(QIODevice::WriteOnly) || script.write(contents) != contents.size() ||
+        !script.commit()) return false;
+    helper.setProgram(QStringLiteral("/bin/sh"));
+    helper.setArguments({script_path, file.absoluteFilePath(), root, QString::number(parent_pid)});
+#endif
+    return helper.startDetached();
 #else
     return false;
 #endif

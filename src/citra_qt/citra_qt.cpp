@@ -5035,6 +5035,13 @@ void GMainWindow::OnEmulatorUpdateAvailable() {
     if (!appimage.isEmpty()) kind = InstallKind::AppImage;
 #endif
 
+    const QString user_directory = QString::fromStdString(
+        FileUtil::GetUserPath(FileUtil::UserPath::UserDir));
+    const auto archive_root = kind == InstallKind::Archive
+                                  ? UpdateChecker::ArchiveInstallRoot(
+                                        QCoreApplication::applicationFilePath(), user_directory)
+                                  : std::nullopt;
+
     QMessageBox prompt(this);
     prompt.setWindowTitle(tr("Update Available"));
     prompt.setIcon(QMessageBox::Information);
@@ -5042,7 +5049,7 @@ void GMainWindow::OnEmulatorUpdateAvailable() {
     const bool can_update = !emu_thread && !bundle_operation_running &&
                             ui->action_Install_CIA->isEnabled();
     auto* download = prompt.addButton(
-        kind == InstallKind::Archive ? tr("Download verified archive")
+        kind == InstallKind::Archive && !archive_root ? tr("Download verified archive")
                                     : tr("Download and update"), QMessageBox::AcceptRole);
     download->setEnabled(can_update);
     auto* page = prompt.addButton(tr("Release page"), QMessageBox::ActionRole);
@@ -5055,6 +5062,10 @@ void GMainWindow::OnEmulatorUpdateAvailable() {
     } else if (kind == InstallKind::WindowsInstaller) {
         prompt.setInformativeText(tr("Azahar will close before the verified installer opens. "
                                      "Confirm the existing installation directory in the installer."));
+    } else if (archive_root) {
+        prompt.setInformativeText(tr("Azahar will close, back up the existing program files, "
+                                     "install the verified archive, and restart. "
+                                     "Your user directory will not be replaced."));
     } else {
         prompt.setInformativeText(tr("The archive will be verified and saved. Extract and install "
                                      "it manually; your current installation will not be changed."));
@@ -5072,7 +5083,7 @@ void GMainWindow::OnEmulatorUpdateAvailable() {
     // the destination directory, but we still refuse existing files.
     QTemporaryDir temporary;
     QString directory;
-    if (kind == InstallKind::Archive) {
+    if (kind == InstallKind::Archive && !archive_root) {
         directory = QFileDialog::getExistingDirectory(
             this, tr("Save verified update"), QStandardPaths::writableLocation(
                 QStandardPaths::DownloadLocation));
@@ -5141,6 +5152,26 @@ void GMainWindow::OnEmulatorUpdateAvailable() {
         return;
     }
 
+    if (kind == InstallKind::Archive && archive_root) {
+        if (emu_thread || bundle_operation_running ||
+            !ui->action_Install_CIA->isEnabled() ||
+            QMessageBox::question(this, tr("Update"),
+                tr("Close Azahar and install the verified update to:\n%1").arg(*archive_root),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        if (emu_thread || bundle_operation_running || !ui->action_Install_CIA->isEnabled()) return;
+        const auto current_root = UpdateChecker::ArchiveInstallRoot(
+            QCoreApplication::applicationFilePath(), user_directory);
+        if (current_root != archive_root) return;
+        const qint64 pid = QCoreApplication::applicationPid();
+        if (!close()) return;
+        temporary.setAutoRemove(false);
+        if (!UpdateChecker::StartArchiveUpdate(downloaded, *archive_root, user_directory, pid)) {
+            QMessageBox::warning(nullptr, tr("Update"),
+                tr("The update helper could not start. The verified ZIP is saved at:\n%1")
+                    .arg(downloaded));
+        }
+        return;
+    }
     if (kind == InstallKind::Archive) {
         QMessageBox::information(this, tr("Update"),
             tr("Verified archive saved to:\n%1\nExtract it manually to update.").arg(downloaded));
