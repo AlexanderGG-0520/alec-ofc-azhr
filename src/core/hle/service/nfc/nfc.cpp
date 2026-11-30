@@ -23,8 +23,11 @@ SERIALIZE_EXPORT_IMPL(Service::NFC::Module)
 namespace Service::NFC {
 
 std::optional<RawTagMemory> MakeDiagnosticRawTag(std::string_view profile) {
+    const u8 aura = profile == "yw3-aura-tenkuu" ? 82 : profile == "yw3-aura-daichi" ? 84
+                                                     : profile == "yw3-aura-bouken"   ? 67
+                                                                                    : 0;
     if (profile != "1" && profile != "yc-header" && profile != "yw3-derived" &&
-        profile != "yw3-zero" && profile != "yw3-id-probe") {
+        profile != "yw3-zero" && profile != "yw3-id-probe" && aura == 0) {
         return std::nullopt;
     }
     RawTagMemory data{};
@@ -44,25 +47,30 @@ std::optional<RawTagMemory> MakeDiagnosticRawTag(std::string_view profile) {
     data[16] = 0xfe;
     data[0x29 * raw_page_size + 3] = 0xff;
     if (profile == "yc-header" || profile == "yw3-derived" || profile == "yw3-zero" ||
-        profile == "yw3-id-probe") {
+        profile == "yw3-id-probe" || aura != 0) {
         constexpr std::array<u8, 12> header{0xf5, 0x10, 0x12, 0x00, 0x42, 0x41,
                                             0x42, 0x4f, 0x00, 0x01, 0x00, 0x01};
         std::copy(header.begin(), header.end(), data.begin() + 12);
     }
-    if (profile == "yw3-derived" || profile == "yw3-zero" || profile == "yw3-id-probe") {
+    if (profile == "yw3-derived" || profile == "yw3-zero" || profile == "yw3-id-probe" ||
+        aura != 0) {
         // Synthetic protection settings; the remaining payload is not a real medal.
         data[0x29 * raw_page_size + 3] = 6;
         data[0x2a * raw_page_size] = 0x80;
     }
-    if (profile == "yw3-zero" || profile == "yw3-id-probe") {
+    if (profile == "yw3-zero" || profile == "yw3-id-probe" || aura != 0) {
         const std::array<u8, 7> uid{data[0], data[1], data[2], data[4], data[5], data[6], data[7]};
         std::array<u8, 48> plaintext{};
-        if (profile == "yw3-id-probe") {
+        if (profile == "yw3-id-probe" || aura != 0) {
             // Synthetic parser input; no claim of corresponding to any real medal.
             plaintext[4] = '0';
             plaintext[5] = '0';
             plaintext[6] = '1';
             plaintext[15] = static_cast<u8>(plaintext[4] + plaintext[5] + plaintext[6]);
+            plaintext[0x1d] = aura;
+            plaintext[0x2d] = aura;
+            plaintext[0x1f] = aura;
+            plaintext[0x2f] = aura;
         }
         const auto ciphertext = Yw3Crypt(DeriveYw3Keys(uid), plaintext);
         std::copy(ciphertext.begin(), ciphertext.end(), data.begin() + 6 * raw_page_size);
@@ -342,6 +350,9 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
         } else {
             LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command opcode=0x{:02x}", command.front());
             result = ResultNotSupported;
+            if (command.front() == 0xa2 && command.size() >= 2 && !image->imported) {
+                LOG_DEBUG(Service_NFC, "[NFC-IPC] synthetic_write page=0x{:02x}", command[1]);
+            }
             if (command.front() == 0x1b) {
                 // Explicit opt-in, synthetic YC fixture only; log no authentication bytes.
                 const char* compare = std::getenv("AZAHAR_NFC_COMPARE_YW3");
@@ -354,7 +365,10 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
                 auto credentials = image->imported ? std::nullopt : GetDiagnosticCredentials();
                 if (!image->imported && fixture && (std::string_view{fixture} == "yw3-derived" ||
                                                     std::string_view{fixture} == "yw3-zero" ||
-                                                    std::string_view{fixture} == "yw3-id-probe")) {
+                                                    std::string_view{fixture} == "yw3-id-probe" ||
+                                                    std::string_view{fixture} == "yw3-aura-tenkuu" ||
+                                                    std::string_view{fixture} == "yw3-aura-daichi" ||
+                                                    std::string_view{fixture} == "yw3-aura-bouken")) {
                     const auto keys = DeriveYw3Keys(RawTagUid(image->memory));
                     credentials = RawTagCredentials{keys.pwd, {0xbe, 0xef}};
                 }

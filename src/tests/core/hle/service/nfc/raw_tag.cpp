@@ -117,6 +117,38 @@ TEST_CASE("Synthetic nonzero identifier profile has valid checksums", "[core][nf
     CHECK(plain[0x2d] == 0);
 }
 
+TEST_CASE("Synthetic aura profiles differ only in aura and checksum", "[core][nfc][raw]") {
+    using namespace Service::NFC;
+    const auto baseline = MakeDiagnosticRawTag("yw3-id-probe");
+    REQUIRE(baseline);
+    const std::array<u8, 7> uid{0x04, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc};
+    const auto keys = DeriveYw3Keys(uid);
+    auto decrypt = [&](const RawTagMemory& tag) {
+        std::array<u8, 48> encrypted{};
+        std::copy_n(tag.begin() + 24, encrypted.size(), encrypted.begin());
+        return Yw3Crypt(keys, encrypted);
+    };
+    const auto base_plain = decrypt(*baseline);
+    for (const auto& [profile, aura] : {std::pair{"yw3-aura-tenkuu", 82},
+                                        std::pair{"yw3-aura-daichi", 84},
+                                        std::pair{"yw3-aura-bouken", 67}}) {
+        const auto tag = MakeDiagnosticRawTag(profile);
+        REQUIRE(tag);
+        const auto plain = decrypt(*tag);
+        CHECK(Yw3ChecksumsValid(plain));
+        for (std::size_t i = 0; i < plain.size(); ++i) {
+            if (i == 0x1d || i == 0x2d || i == 0x1f || i == 0x2f) {
+                CHECK(plain[i] == aura);
+            } else {
+                CHECK(plain[i] == base_plain[i]);
+            }
+        }
+        for (std::size_t i = 0; i < tag->size(); ++i) {
+            if (i < 24 || i >= 72) CHECK((*tag)[i] == (*baseline)[i]);
+        }
+    }
+}
+
 TEST_CASE("YW3 AES CTR uses the standard counter order", "[core][nfc][yw3]") {
     using namespace Service::NFC;
     Yw3Keys keys{};
