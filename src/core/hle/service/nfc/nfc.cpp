@@ -213,6 +213,12 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
     const auto input_size = rp.Pop<u32>();
     const auto output_size = rp.Pop<u32>();
     const auto timeout = rp.Pop<u64>();
+    if (IPC::GetDescriptorType(ctx.CommandBuffer()[5]) != IPC::DescriptorType::StaticBuffer) {
+        auto rb = rp.MakeBuilder(2, 0, false);
+        rb.Push(ResultInvalidArgument);
+        rb.Push<u32>(0);
+        return;
+    }
     // Log only the opcode for the synthetic tag. Never log payload or credentials.
     const auto& command = rp.PopStaticBuffer();
     LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command input_size={} output_size={} timeout_us={}",
@@ -224,11 +230,13 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
     }
 
     // Do not return synthetic success or modify output buffers until a backend exists.
-    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+    // libctru reads the actual transfer size even when the command result is an error.
+    IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
     rb.Push(nfc->nfc_mode == CommunicationMode::TrainTag &&
                     nfc->device->GetCurrentState() == DeviceState::TagFound
                 ? ResultNotSupported
                 : ResultInvalidOperation);
+    rb.Push<u32>(0);
 }
 
 void Module::Interface::StopDetection(Kernel::HLERequestContext& ctx) {
