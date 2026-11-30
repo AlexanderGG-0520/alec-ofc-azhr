@@ -171,7 +171,7 @@ set -eu
 archive=$1
 app=$2
 parent=$3
-log="$(dirname "$archive")/update.log"
+log="$(/usr/bin/dirname "$archive")/update.log"
 exec >>"$log" 2>&1
 stage=""
 backup=""
@@ -197,8 +197,10 @@ finish() {
 }
 trap finish EXIT
 case "$app" in /*/Azahar.app|/*/azahar.app) ;; *) exit 1;; esac
-[ -d "$app/Contents/MacOS" ] && [ -x "$app/Contents/MacOS/azahar" ]
-[ ! -L "$app" ] && [ ! -L "$app/Contents" ]
+[ -d "$app/Contents/MacOS" ]
+[ -x "$app/Contents/MacOS/azahar" ]
+[ ! -L "$app" ]
+[ ! -L "$app/Contents" ]
 parent_dir=$(/usr/bin/dirname "$app")
 [ "$(cd "$parent_dir" && /bin/pwd -P)" = "$parent_dir" ]
 [ -w "$parent_dir" ]
@@ -227,20 +229,21 @@ done < "$stage/entries"
 /bin/mkdir "$stage/extract"
 /usr/bin/ditto -x -k "$archive" "$stage/extract"
 # Releases may contain an outer packaging directory. Require one actual app.
-candidate="$stage/extract/Azahar.app"
-if [ ! -d "$candidate" ]; then
-    candidate="$stage/extract/azahar.app"
-fi
-if [ ! -d "$candidate" ]; then
-    count=0
-    for item in "$stage/extract"/*/Azahar.app "$stage/extract"/*/azahar.app; do
-        [ -d "$item" ] || continue
-        candidate=$item
-        count=$((count+1))
-    done
-    [ "$count" -eq 1 ]
-fi
-[ ! -L "$candidate" ] && [ ! -L "$candidate/Contents" ]
+candidate=""
+count=0
+# Enumerate each actual path once, including on case-insensitive APFS.
+for item in "$stage/extract"/* "$stage/extract"/*/*; do
+    case "$item" in
+        */Azahar.app|*/azahar.app)
+            [ -d "$item" ] || continue
+            candidate=$item
+            count=$((count+1))
+            ;;
+    esac
+done
+[ "$count" -eq 1 ]
+[ ! -L "$candidate" ]
+[ ! -L "$candidate/Contents" ]
 [ -x "$candidate/Contents/MacOS/azahar" ]
 /usr/bin/codesign --verify --deep --strict "$candidate"
 /bin/mv "$candidate" "$stage/Azahar.app"
