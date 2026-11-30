@@ -5,6 +5,7 @@
 #include "common/archives.h"
 #include "core/core.h"
 #include "core/hle/ipc_helpers.h"
+#include "core/hle/kernel/event.h"
 #include "core/hle/service/nfc/nfc.h"
 #include "core/hle/service/nfc/nfc_m.h"
 #include "core/hle/service/nfc/nfc_u.h"
@@ -42,7 +43,11 @@ void Module::Interface::Initialize(Kernel::HLERequestContext& ctx) {
         nfc->device->Initialize();
         break;
     case CommunicationMode::TrainTag:
-        LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", communication_mode);
+        // Mode 3 is raw NFC, not an amiibo mount. Start with no tag present.
+        nfc->device->UnloadAmiibo();
+        nfc->device->Initialize();
+        nfc->device->GetActivateEvent()->Clear();
+        nfc->device->GetDeactivateEvent()->Clear();
         break;
     default:
         result = ResultInvalidArgumentValue;
@@ -76,7 +81,10 @@ void Module::Interface::Finalize(Kernel::HLERequestContext& ctx) {
         nfc->device->Finalize();
         break;
     case CommunicationMode::TrainTag:
-        LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", communication_mode);
+        nfc->device->UnloadAmiibo();
+        nfc->device->Finalize();
+        nfc->device->GetActivateEvent()->Clear();
+        nfc->device->GetDeactivateEvent()->Clear();
         break;
     default:
         result = ResultInvalidArgumentValue;
@@ -97,8 +105,7 @@ void Module::Interface::Connect(Kernel::HLERequestContext& ctx) {
 
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
     if (nfc->nfc_mode == CommunicationMode::TrainTag) {
-        LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", nfc->nfc_mode);
-        rb.Push(ResultSuccess);
+        rb.Push(nfc->device->StartCommunication());
         return;
     }
 
@@ -114,8 +121,14 @@ void Module::Interface::Disconnect(Kernel::HLERequestContext& ctx) {
 
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
     if (nfc->nfc_mode == CommunicationMode::TrainTag) {
-        LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", nfc->nfc_mode);
-        rb.Push(ResultSuccess);
+        // YWB2 disconnects before connecting. Treat an already idle adapter as stopped.
+        CommunicationState status{};
+        const auto result = nfc->device->GetCommunicationStatus(status);
+        if (result.IsError() || status == CommunicationState::Idle) {
+            rb.Push(result);
+            return;
+        }
+        rb.Push(nfc->device->StopCommunication());
         return;
     }
 
@@ -240,13 +253,6 @@ void Module::Interface::GetActivateEvent(Kernel::HLERequestContext& ctx) {
 
     LOG_INFO(Service_NFC, "called");
 
-    if (nfc->nfc_mode == CommunicationMode::TrainTag) {
-        LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", nfc->nfc_mode);
-        IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
-        rb.Push(ResultInvalidOperation);
-        return;
-    }
-
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 2);
     rb.Push(ResultSuccess);
     rb.PushCopyObjects(nfc->device->GetActivateEvent());
@@ -257,13 +263,6 @@ void Module::Interface::GetDeactivateEvent(Kernel::HLERequestContext& ctx) {
 
     LOG_INFO(Service_NFC, "called");
 
-    if (nfc->nfc_mode == CommunicationMode::TrainTag) {
-        LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", nfc->nfc_mode);
-        IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
-        rb.Push(ResultInvalidOperation);
-        return;
-    }
-
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 2);
     rb.Push(ResultSuccess);
     rb.PushCopyObjects(nfc->device->GetDeactivateEvent());
@@ -271,13 +270,7 @@ void Module::Interface::GetDeactivateEvent(Kernel::HLERequestContext& ctx) {
 
 void Module::Interface::GetStatus(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
-    DeviceState state = DeviceState::NotInitialized;
-
-    if (nfc->nfc_mode == CommunicationMode::TrainTag) {
-        LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", nfc->nfc_mode);
-    } else {
-        state = nfc->device->GetCurrentState();
-    }
+    const auto state = nfc->device->GetCurrentState();
 
     IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
     rb.Push(ResultSuccess);
@@ -290,14 +283,6 @@ void Module::Interface::GetTargetConnectionStatus(Kernel::HLERequestContext& ctx
     IPC::RequestParser rp(ctx);
 
     LOG_DEBUG(Service_NFC, "called");
-
-    if (nfc->nfc_mode == CommunicationMode::TrainTag) {
-        LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", nfc->nfc_mode);
-        IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
-        rb.Push(ResultSuccess);
-        rb.PushEnum(CommunicationState::Idle);
-        return;
-    }
 
     CommunicationState status{};
     const auto result = nfc->device->GetCommunicationStatus(status);
@@ -692,6 +677,10 @@ bool Module::Interface::IsTagActive() {
 }
 
 bool Module::Interface::LoadAmiibo(const std::string& fullpath) {
+    if (nfc->nfc_mode == CommunicationMode::TrainTag) {
+        LOG_WARNING(Service_NFC, "Amiibo files cannot be loaded in raw NFC mode");
+        return false;
+    }
     return nfc->device->LoadAmiibo(fullpath);
 }
 
