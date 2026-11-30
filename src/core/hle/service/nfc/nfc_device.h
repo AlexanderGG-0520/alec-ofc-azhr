@@ -34,6 +34,7 @@ public:
     Result StartCommunication();
     Result StopCommunication();
     Result StartDetection(TagProtocol allowed_protocol);
+    Result StartRawDetection(bool diagnostic_tag);
     Result StopDetection();
     Result Mount();
     Result MountAmiibo();
