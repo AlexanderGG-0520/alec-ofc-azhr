@@ -171,3 +171,16 @@ Run again with `AZAHAR_NFC_TEST_TAG=1` and `*:Info Service.NFC:Debug`.
 Collect `rg -n 'NFC-GUEST|fast_read|raw_command' azahar_log.txt` and the precise
 on-screen message. This is a diagnostic change only; no game validation is
 patched and no aura ID is assumed. Build and runtime checks remain pending.
+
+## Phase 7 follow-up: guest call-site trace in service dispatcher
+
+The maintainer's complete shutdown log confirms four successful FAST_READ calls
+with the blank fixture, normal process cleanup, and no NFC-GUEST entries. The
+previous SVC port-name predicate may not match these sessions; the exact reason
+is not yet established. Move guest tracing to the confirmed ServiceFrameworkBase
+NFC dispatch path and remove the previous SVC trace. Verify that the client
+thread is the running thread before sampling live CPU registers. If it is not,
+log `live context unavailable` rather than attributing another thread's PC/LR/SP
+to the request. No NFC replies are changed. Rebuild and repeat the existing
+fixture test, collecting `rg -n 'NFC-GUEST|fast_read|raw_command' azahar_log.txt`.
+Compile/runtime validation of this follow-up remains pending.
