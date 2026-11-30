@@ -1133,4 +1133,20 @@
     <string name="game_settings_off">Off</string>
     <string name="game_settings_apply">Apply</string>
     <string name="game_settings_inherit_action">Use global</string>
+    <string name="yc_manager_title">Virtual YC Chip Manager</string>
+    <string name="yc_manager_create">Create chip</string>
+    <string name="yc_manager_eject">Eject chip</string>
+    <string name="yc_manager_insert">Insert selected</string>
+    <string name="yc_manager_rename">Rename</string>
+    <string name="yc_manager_delete">Delete</string>
+    <string name="yc_manager_name">Chip name</string>
+    <string name="yc_manager_search">Choose Yo-ki</string>
+    <string name="yc_manager_empty">Consumed / empty</string>
+    <string name="yc_manager_unknown">Unknown or incomplete</string>
+    <string name="yc_manager_active">Inserted: %1$s</string>
+    <string name="yc_manager_none">No virtual chip inserted</string>
+    <string name="yc_manager_busy">NFC is unavailable or busy. Retry when the game is ready.</string>
+    <string name="yc_manager_error">Could not complete the chip operation. Use an unused name and eject the chip first.</string>
+    <string name="yc_manager_confirm_delete">Delete %1$s?</string>
+    <string name="yc_manager_notice">Experimental virtual chips. Only selected Yo-ki have been tested in-game. Reopen the manager after reading a chip to refresh its state.</string>
 </resources>
