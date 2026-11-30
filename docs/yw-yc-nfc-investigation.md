@@ -90,3 +90,23 @@ input/output sizes and timeout and returns an error rather than synthetic
 success. Raw GetTagInfo also returns an unsupported error. Capture the next
 command and repeat cancellation/reopening. No environment variable is needed
 for normal amiibo use. Phase 3 has not been compiled or runtime-tested here.
+
+## Phase 4: diagnostic tag metadata
+
+The third YWB2 trace confirms 0x001F succeeds, the diagnostic fixture signals
+activation, and the game calls GetTagInfo (0x0011). The unsupported result
+0xC8A1760A blocks progress. The amiibo removal timer also fires three seconds
+later. Phase 4 supplies a synthetic seven-byte UID and Type A/Type 2 metadata
+for the detected raw fixture (both tag-info variants), returns invalid-state
+without a detected tag, and avoids applying the amiibo removal timer to raw
+metadata reads. The UID and protocol choice are diagnostic assumptions, not a
+verified YC chip dump. No tag pages or medal rewards are fabricated.
+
+Run with `AZAHAR_NFC_TEST_TAG=1` again. Expect `diagnostic raw tag info
+uid_length=7 type=2` and result zero for GetTagInfo. Capture any following raw
+command opcode, lengths and timeout. SendTagCommand still fails deliberately
+with zero transferred bytes. Opcode logging excludes raw payloads. Verify
+cancel/reopen and no-fixture scans; retain amiibo regression checks.
+
+IPC layout cross-check: [libctru NFC implementation](https://github.com/devkitPro/libctru/blob/master/libctru/source/services/nfc.c).
+Phase 4 compile/runtime checks remain outstanding.
