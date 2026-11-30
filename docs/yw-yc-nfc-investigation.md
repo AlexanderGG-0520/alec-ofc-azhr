@@ -110,3 +110,23 @@ cancel/reopen and no-fixture scans; retain amiibo regression checks.
 
 IPC layout cross-check: [libctru NFC implementation](https://github.com/devkitPro/libctru/blob/master/libctru/source/services/nfc.c).
 Phase 4 compile/runtime checks remain outstanding.
+
+## Phase 5: bounded FAST_READ of blank diagnostic memory
+
+The fourth YWB2 trace confirms GetTagInfo succeeds and SendTagCommand receives
+three input bytes, 180 bytes of output capacity, and opcode 0x3A (FAST_READ).
+The NTAG213 geometry (45 four-byte pages) fits the output capacity, but the
+actual page range and physical chip type are not established yet.
+
+The opt-in fixture now exposes a blank 180-byte read-only image with a UID
+consistent with GetTagInfo, UID check bytes, an empty TLV area and a capability
+container. FAST_READ accepts exactly three bytes, validates inclusive page
+bounds and output capacity, and returns the actual length via static buffer 0.
+All other opcodes remain unsupported; no medal data or aura is fabricated.
+This is a diagnostic memory image, not a complete NTAG213 implementation.
+
+Rebuild and repeat with `AZAHAR_NFC_TEST_TAG=1`. Capture `fast_read first=`,
+`fast_read fixture_bytes=`, and subsequent IPC calls or the in-game error.
+Check full and partial reads, reversed/out-of-range pages, insufficient output
+capacity, unsupported opcodes, and no-fixture state. Compile/runtime verification
+of phase 5 remains outstanding. Reference: [NXP NTAG21x data sheet](https://www.nxp.com/docs/en/data-sheet/NTAG213_215_216.pdf).
