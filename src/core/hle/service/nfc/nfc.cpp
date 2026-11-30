@@ -78,6 +78,40 @@ std::optional<RawTagMemory> MakeDiagnosticRawTag(std::string_view profile) {
     return data;
 }
 
+std::optional<RawTagMemory> MakeVirtualYcTag(u16 aura, const std::array<u8, 7>& uid) {
+    auto data = MakeDiagnosticRawTag("yw3-id-probe");
+    if (!data || uid[0] != 0x04) return std::nullopt;
+    const std::array<u8, 7> old_uid{(*data)[0], (*data)[1], (*data)[2], (*data)[4],
+                                    (*data)[5], (*data)[6], (*data)[7]};
+    std::array<u8, 48> encrypted{};
+    std::copy_n(data->begin() + 24, encrypted.size(), encrypted.begin());
+    auto plain = Yw3Crypt(DeriveYw3Keys(old_uid), encrypted);
+    for (const auto offset : {0x1cU, 0x2cU}) {
+        plain[offset] = static_cast<u8>(aura >> 8);
+        plain[offset + 1] = static_cast<u8>(aura);
+        plain[offset + 3] = static_cast<u8>(plain[offset] + plain[offset + 1]);
+    }
+    (*data)[0] = uid[0]; (*data)[1] = uid[1]; (*data)[2] = uid[2];
+    (*data)[3] = 0x88 ^ uid[0] ^ uid[1] ^ uid[2];
+    std::copy(uid.begin() + 3, uid.end(), data->begin() + 4);
+    (*data)[8] = uid[3] ^ uid[4] ^ uid[5] ^ uid[6];
+    encrypted = Yw3Crypt(DeriveYw3Keys(uid), plain);
+    std::copy(encrypted.begin(), encrypted.end(), data->begin() + 24);
+    return data;
+}
+
+std::optional<u16> GetVirtualYcAura(const RawTagMemory& memory) {
+    const std::array<u8, 7> uid{memory[0], memory[1], memory[2], memory[4],
+                                memory[5], memory[6], memory[7]};
+    std::array<u8, 48> encrypted{};
+    std::copy_n(memory.begin() + 24, encrypted.size(), encrypted.begin());
+    const auto plain = Yw3Crypt(DeriveYw3Keys(uid), encrypted);
+    const u16 a = static_cast<u16>((plain[0x1c] << 8) | plain[0x1d]);
+    const u16 b = static_cast<u16>((plain[0x2c] << 8) | plain[0x2d]);
+    if (!Yw3ChecksumsValid(plain) || a != b) return std::nullopt;
+    return a;
+}
+
 
 namespace {
 // Synthetic Type 2 tag identity for the opt-in raw NFC diagnostic fixture.
@@ -310,7 +344,7 @@ void Module::Interface::StartOtherTagScanning(Kernel::HLERequestContext& ctx) {
 
     // Explicit process-local image or diagnostic opt-in, never enabled by default.
     const auto& image = GetRawTagImage(*nfc->device);
-    rb.Push(nfc->device->StartRawDetection(image.has_value()));
+    rb.Push(nfc->device->StartRawDetection(image.has_value() && nfc->device->IsRawInserted()));
 }
 
 void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
@@ -355,7 +389,8 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
                 case RawWriteStatus::Invalid: result = ResultInvalidArgument; break;
                 case RawWriteStatus::Unsupported: result = ResultNotSupported; break;
                 case RawWriteStatus::Protected:
-                case RawWriteStatus::Locked: result = ResultOperationFailed; break;
+                case RawWriteStatus::Locked:
+                case RawWriteStatus::IoError: result = ResultOperationFailed; break;
                 case RawWriteStatus::Success: {
                     const char* fixture = std::getenv("AZAHAR_NFC_TEST_TAG");
                     if (!image->imported && command[1] == 0x0d && fixture &&
@@ -386,12 +421,12 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
                              Yw3PasswordMatches(RawTagUid(image->memory), command));
                 }
                 auto credentials = image->imported ? std::nullopt : GetDiagnosticCredentials();
-                if (!image->imported && fixture && (std::string_view{fixture} == "yw3-derived" ||
+                if (!image->imported && (!image->virtual_path.empty() || (fixture && (std::string_view{fixture} == "yw3-derived" ||
                                                     std::string_view{fixture} == "yw3-zero" ||
                                                     std::string_view{fixture} == "yw3-id-probe" ||
                                                     std::string_view{fixture} == "yw3-aura-tenkuu" ||
                                                     std::string_view{fixture} == "yw3-aura-daichi" ||
-                                                    std::string_view{fixture} == "yw3-aura-bouken")) {
+                                                    std::string_view{fixture} == "yw3-aura-bouken")))) {
                     const auto keys = DeriveYw3Keys(RawTagUid(image->memory));
                     credentials = RawTagCredentials{keys.pwd, {0xbe, 0xef}};
                 }
@@ -986,6 +1021,17 @@ bool Module::Interface::LoadAmiibo(const std::string& fullpath) {
 
 void Module::Interface::RemoveAmiibo() {
     nfc->device->UnloadAmiibo();
+}
+
+bool Module::Interface::InsertVirtualYc(const std::string& path) {
+    if (nfc->nfc_mode != CommunicationMode::TrainTag &&
+        nfc->nfc_mode != CommunicationMode::NotInitialized) return false;
+    return nfc->device->InsertVirtualYc(path);
+}
+
+void Module::Interface::RemoveVirtualYc() {
+    if (nfc->nfc_mode == CommunicationMode::TrainTag ||
+        nfc->nfc_mode == CommunicationMode::NotInitialized) nfc->device->RemoveVirtualYc();
 }
 
 Module::Interface::Interface(std::shared_ptr<Module> nfc, const char* name, u32 max_session)

@@ -43,6 +43,9 @@ public:
     std::optional<std::optional<RawTagImage>>& RawImage() {
         return raw_image;
     }
+    bool InsertVirtualYc(const std::string& path);
+    void RemoveVirtualYc();
+    bool IsRawInserted() const { return raw_inserted; }
     Result Mount();
     Result MountAmiibo();
     Result PartiallyMount();
@@ -102,6 +105,7 @@ private:
     RawTagAuthentication raw_authentication{};
     // The virtual tag survives RF re-detection, but is private to this device instance.
     std::optional<std::optional<RawTagImage>> raw_image;
+    bool raw_inserted{true};
     bool is_data_moddified{};
     bool is_app_area_open{};
     bool is_plain_amiibo{};

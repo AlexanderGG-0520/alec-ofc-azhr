@@ -55,6 +55,29 @@ NfcDevice::NfcDevice(Core::System& system_) : system{system_} {
 
 NfcDevice::~NfcDevice() = default;
 
+bool NfcDevice::InsertVirtualYc(const std::string& path) {
+    auto memory = LoadVirtualYc(path);
+    if (!memory || device_state == DeviceState::TagMounted ||
+        device_state == DeviceState::TagPartiallyMounted || device_state == DeviceState::TagFound) {
+        return false;
+    }
+    raw_image = RawTagImage{*memory, false, path};
+    raw_inserted = true;
+    raw_authentication.Reset();
+    if (device_state == DeviceState::SearchingForTag) {
+        device_state = DeviceState::TagFound;
+        tag_out_of_range_event->Clear();
+        tag_in_range_event->Signal();
+    }
+    return true;
+}
+
+void NfcDevice::RemoveVirtualYc() {
+    raw_inserted = false;
+    raw_authentication.Reset();
+    CloseAmiibo();
+}
+
 bool NfcDevice::LoadAmiibo(std::string filename) {
     FileUtil::IOFile amiibo_file(filename, "rb");
 

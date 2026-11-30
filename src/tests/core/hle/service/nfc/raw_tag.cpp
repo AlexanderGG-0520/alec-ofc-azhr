@@ -210,6 +210,46 @@ TEST_CASE("Synthetic raw tag writes enforce protection and isolate images", "[co
     CHECK(Yw3ChecksumsValid(plain));
 }
 
+TEST_CASE("Virtual YC files retain separate writable tag contents", "[core][nfc][raw]") {
+    using namespace Service::NFC;
+    const auto path = (std::filesystem::temp_directory_path() /
+                       ("azahar-yc-" + std::to_string(std::chrono::steady_clock::now()
+                                                           .time_since_epoch().count()))).string();
+    auto image = *MakeDiagnosticRawTag("yw3-aura-daichi");
+    REQUIRE(SaveVirtualYc(path, image));
+    CHECK(LoadVirtualYc(path) == image);
+    image[0x0a * 4] ^= 0x80;
+    REQUIRE(SaveVirtualYc(path, image));
+    CHECK(LoadVirtualYc(path) == image);
+    CHECK_FALSE(LoadVirtualYc(path + ".missing"));
+    const std::array<u8, 6> write{0xa2, 0x0a, 1, 2, 3, 4};
+    RawTagImage persisted{image, false, path};
+    REQUIRE(RawTagWrite(persisted, write, true) == RawWriteStatus::Success);
+    CHECK(LoadVirtualYc(path) == persisted.memory);
+    RawTagImage tag{image, false, path + "/missing"};
+    CHECK(RawTagWrite(tag, write, true) == RawWriteStatus::IoError);
+    CHECK(tag.memory == image);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("Synthetic YC aura values round trip with distinct UIDs", "[core][nfc][raw]") {
+    using namespace Service::NFC;
+    for (u16 aura = 1; aura <= 97; ++aura) {
+        const std::array<u8, 7> uid{4, 1, 2, 3, 4, 5, static_cast<u8>(aura)};
+        const auto image = MakeVirtualYcTag(aura, uid);
+        REQUIRE(image);
+        CHECK(GetVirtualYcAura(*image) == aura);
+        CHECK((*image)[3] == (0x88 ^ uid[0] ^ uid[1] ^ uid[2]));
+        CHECK((*image)[8] == (uid[3] ^ uid[4] ^ uid[5] ^ uid[6]));
+        std::array<u8, 48> encrypted{};
+        std::copy_n(image->begin() + 24, encrypted.size(), encrypted.begin());
+        const auto plain = Yw3Crypt(DeriveYw3Keys(uid), encrypted);
+        CHECK(Yw3ChecksumsValid(plain));
+        CHECK((plain[0x1c] << 8 | plain[0x1d]) == aura);
+        CHECK((plain[0x2c] << 8 | plain[0x2d]) == aura);
+    }
+}
+
 TEST_CASE("YW3 AES CTR uses the standard counter order", "[core][nfc][yw3]") {
     using namespace Service::NFC;
     Yw3Keys keys{};

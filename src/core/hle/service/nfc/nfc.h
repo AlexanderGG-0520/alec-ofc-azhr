@@ -47,6 +47,9 @@ public:
 
         void RemoveAmiibo();
 
+        bool InsertVirtualYc(const std::string& path);
+        void RemoveVirtualYc();
+
     protected:
         /**
          * NFC::Initialize service function

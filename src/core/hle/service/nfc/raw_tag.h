@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <optional>
 #include <span>
 #include <string>
@@ -18,12 +20,46 @@ constexpr std::size_t raw_page_size = 4;
 constexpr std::size_t raw_page_count = 45;
 using RawTagMemory = std::array<u8, raw_page_size * raw_page_count>;
 
+// Versioned, synthetic-only file. The raw NFC dump import remains read-only.
+inline constexpr std::array<u8, 8> virtual_yc_magic{'A','Z','Y','C','0','0','0','1'};
+
+inline bool SaveVirtualYc(const std::string& path, const RawTagMemory& memory) {
+    static std::atomic<u64> serial{};
+    const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto tmp = path + ".tmp-" + std::to_string(suffix) + "-" + std::to_string(serial++);
+    FileUtil::IOFile file(tmp, "wb");
+    if (!file.IsOpen()) return false;
+    const bool written = file.WriteBytes(virtual_yc_magic.data(), virtual_yc_magic.size()) ==
+                             virtual_yc_magic.size() &&
+                         file.WriteBytes(memory.data(), memory.size()) == memory.size() &&
+                         file.Flush();
+    const bool closed = file.Close();
+    if (!written || !closed || !FileUtil::Rename(tmp, path)) {
+        FileUtil::Delete(tmp);
+        return false;
+    }
+    return true;
+}
+
+inline std::optional<RawTagMemory> LoadVirtualYc(const std::string& path) {
+    FileUtil::IOFile file(path, "rb");
+    std::array<u8, 8> magic{};
+    RawTagMemory data{};
+    if (!file.IsOpen() || file.GetSize() != magic.size() + data.size() ||
+        file.ReadBytes(magic.data(), magic.size()) != magic.size() || magic != virtual_yc_magic ||
+        file.ReadBytes(data.data(), data.size()) != data.size() ||
+        data[3] != (0x88 ^ data[0] ^ data[1] ^ data[2]) ||
+        data[8] != (data[4] ^ data[5] ^ data[6] ^ data[7])) return std::nullopt;
+    return data;
+}
+
 struct RawTagImage {
     RawTagMemory memory{};
     bool imported{};
+    std::string virtual_path;
 };
 
-enum class RawWriteStatus { Success, Invalid, Unsupported, Protected, Locked };
+enum class RawWriteStatus { Success, Invalid, Unsupported, Protected, Locked, IoError };
 
 inline RawWriteStatus RawTagWrite(RawTagImage& image, std::span<const u8> command,
                                   bool authenticated, std::size_t output_capacity = 1) {
@@ -44,8 +80,12 @@ inline RawWriteStatus RawTagWrite(RawTagImage& image, std::span<const u8> comman
     if (locked) {
         return RawWriteStatus::Locked;
     }
-    std::copy_n(command.begin() + 2, raw_page_size,
-                image.memory.begin() + page * raw_page_size);
+    auto updated = image.memory;
+    std::copy_n(command.begin() + 2, raw_page_size, updated.begin() + page * raw_page_size);
+    if (!image.virtual_path.empty() && !SaveVirtualYc(image.virtual_path, updated)) {
+        return RawWriteStatus::IoError;
+    }
+    image.memory = updated;
     return RawWriteStatus::Success;
 }
 
@@ -137,6 +177,8 @@ inline RawTagFileResult ReadRawTagImageFile(const std::string& path, RawTagMemor
 
 // Synthetic test data only; neither profile is a real YC medal dump.
 std::optional<RawTagMemory> MakeDiagnosticRawTag(std::string_view profile);
+std::optional<RawTagMemory> MakeVirtualYcTag(u16 aura, const std::array<u8, 7>& uid);
+std::optional<u16> GetVirtualYcAura(const RawTagMemory& memory);
 
 inline bool RawTagReadProtected(const RawTagMemory& data, std::size_t last, bool authenticated) {
     return !authenticated && (data[0x2a * raw_page_size] & 0x80) != 0 &&
