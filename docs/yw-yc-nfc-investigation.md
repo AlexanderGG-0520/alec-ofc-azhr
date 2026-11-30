@@ -130,3 +130,29 @@ Rebuild and repeat with `AZAHAR_NFC_TEST_TAG=1`. Capture `fast_read first=`,
 Check full and partial reads, reversed/out-of-range pages, insufficient output
 capacity, unsupported opcodes, and no-fixture state. Compile/runtime verification
 of phase 5 remains outstanding. Reference: [NXP NTAG21x data sheet](https://www.nxp.com/docs/en/data-sheet/NTAG213_215_216.pdf).
+
+## Phase 6: read-only raw tag image import
+
+The fifth YWB2 trace confirms two successful FAST_READ replies for pages 0x00
+through 0x05 (24 bytes); the game finalizes and restarts scanning afterward.
+The trace alone cannot distinguish game-side data rejection from other reasons
+for retrying. A valid reference medal is required before interpreting the data.
+
+Set `AZAHAR_NFC_RAW_TAG_FILE` to the absolute path of a raw 180-byte binary dump
+of a tag you own (pages 0x00–0x2C, four bytes each, in order). This is not a
+Flipper text file, NDEF-only export, amiibo dump or decrypted payload. The file
+is opened read-only; size and both UID BCC bytes are validated. GetTagInfo and
+FAST_READ use the same immutable image for the process lifetime. Restart the
+emulator to change the image. A nonempty file path takes priority over
+`AZAHAR_NFC_TEST_TAG=1`; invalid input does not fall back to the blank fixture.
+With neither option set, no raw tag is inserted. Do not restore savestates
+captured during raw scanning under a different image/configuration.
+
+Example: `AZAHAR_NFC_RAW_TAG_FILE=/absolute/path/medal.bin azahar`.
+Observe `raw tag image loaded bytes=180 read_only=true`, `raw tag info ...
+source=file`, and `fast_read bytes=24 source=file`. Capture any subsequent raw
+opcode and exact in-game message. No UID or tag contents are logged by the new
+trace. The source file is never modified. Password authentication, writes,
+medal-specific format and aura handling are not implemented. The imported dump
+path and new code have not been runtime-tested; phase 5's partial read response
+is confirmed only by the maintainer's log.
