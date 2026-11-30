@@ -396,7 +396,7 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       TARGET: vanilla
       OS: android
-      ANDROID_REQUIRE_RELEASE_SIGNING: ${{ needs.prepare.outputs.should_publish }}
+      ANDROID_REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/heads/release/yw-v') || needs.prepare.outputs.should_publish == 'true' }}
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_COMPILERCHECK: content
       CCACHE_SLOPPINESS: time_macros
@@ -459,7 +459,7 @@ jobs:
         env:
           GIT_TAG_NAME: ${{ needs.prepare.outputs.version }}
           ANDROID_APK_ONLY: 'true'
-          ANDROID_REQUIRE_RELEASE_SIGNING: ${{ needs.prepare.outputs.should_publish }}
+          ANDROID_REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/heads/release/yw-v') || needs.prepare.outputs.should_publish == 'true' }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
@@ -467,7 +467,7 @@ jobs:
         id: validate
         shell: bash
         env:
-          RELEASE_PUBLISH: ${{ needs.prepare.outputs.should_publish }}
+          RELEASE_PUBLISH: ${{ startsWith(github.ref, 'refs/heads/release/yw-v') || needs.prepare.outputs.should_publish == 'true' }}
           EXPECTED_CERT_SHA256: ${{ steps.build-apk.outputs.certificate_sha256 }}
         run: |
           set -euo pipefail
@@ -653,7 +653,7 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       APK_ASSET_NAME: ${{ needs.android.outputs.asset_name }}
-      SHOULD_PUBLISH: ${{ needs.prepare.outputs.should_publish }}
+      SHOULD_PUBLISH: ${{ startsWith(github.ref, 'refs/heads/release/yw-v') || needs.prepare.outputs.should_publish == 'true' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7

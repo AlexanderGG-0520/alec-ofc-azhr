@@ -193,7 +193,7 @@ std::optional<UpdateChecker::UpdateAsset> UpdateChecker::GetUpdateAsset(
             const QString digest = QString::fromStdString(asset.value("digest", std::string{}));
             const auto size = asset.value("size", qint64{0});
             const QUrl url(QString::fromStdString(asset.value("browser_download_url", std::string{})));
-            const QString expected_path = QString::fromLatin1(repository_path) + tag + '/' + name;
+            const QString expected_path = QString::fromLatin1(repository_path) + tag + QLatin1Char('/') + name;
             if (!digest_pattern.match(digest).hasMatch() || size <= 0 || size > max_asset_size ||
                 !AllowedDownloadHost(url) || url.host() != QStringLiteral("github.com") ||
                 url.path() != expected_path || url.hasQuery() || url.hasFragment()) return {};
@@ -291,7 +291,7 @@ std::optional<QString> UpdateChecker::ArchiveInstallRoot(const QString& executab
     if (!root.dir().exists() || !QFileInfo(root.absolutePath()).isWritable()) return {};
     const QString user = QFileInfo(user_directory).canonicalFilePath();
     if (user.isEmpty() || user == root.absoluteFilePath() ||
-        user.startsWith(root.absoluteFilePath() + '/')) return {};
+        user.startsWith(root.absoluteFilePath() + QLatin1Char('/'))) return {};
 #endif
     const QFileInfo root_info(directory.absolutePath());
     if (root_info.isSymLink() || root_info.canonicalFilePath() != root_info.absoluteFilePath() ||
