@@ -3,7 +3,7 @@
 mkdir build && cd build
 
 EXTRA_CMAKE_FLAGS=()
-if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+if [[ "${GITHUB_REF_TYPE:-}" == "tag" || ( "${GITHUB_REF_TYPE:-}" == "branch" && "${GITHUB_REF_NAME:-}" =~ ^release/yw-v[0-9]+\.[0-9]+\.[0-9]+$ ) ]]; then
     EXTRA_CMAKE_FLAGS+=(-DENABLE_QT_UPDATE_CHECKER=ON)
 fi
 

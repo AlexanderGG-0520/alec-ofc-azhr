@@ -460,3 +460,12 @@ Qt マネージャーに実行中タイトルの識別表示と、合成ペイ�
 利用者はデスクトップ版の妖気選択が可能であることを確認した。全5タイトルでの互換性確認はリリースブロッカーとせず保留し、未検証のスシ・テンプラ・ソードは利用者からの Issues で追跡する方針に変更する。マグナム・スキヤキでの既存の成功を全版・全妖気に一般化しない。Android UI、通常amiibo回帰、ビルド・配布の確認は別の作業として残す。
 
 配布バイナリの表示バージョンは Git の実タグ（例 yw-v0.5.1）を使用する。GitHub のタグビルド、release/yw-vX.Y.Z の dry-run、完全一致するタグのローカル checkout、および published tag に固定した pacman build の明示的 CMake オプションに対応する。開発版の既存のSHA表示は維持する（既存の CITRA_USE_TAG_AS_VERSION opt-in を除く）。実際のコミットSHAは別途保持する。既に生成済みの成果物の表示は変更されないため、次回のビルドから適用する。
+
+
+## Phase 25: Android vanilla APK の仮想YCマネージャー
+
+Android のゲーム内 amiibo メニューに独立した仮想YC管理画面を追加。共通カタログ・生成・復号・挿入・取り出し・AYC保存をJNI経由で利用する。vanilla APK のアプリ内部 filesDir/yc-chips を使用する。AndroidUtils の ! native path を経由し、通常の外部SD/SAFへの原子的な上書きは仮定しない。Google Play flavor は未対応として非表示。UIDにはSecureRandomを使用し、名前重複・パス区切り・シンボリックリンク・使用中ファイルの変更を拒否する。surface/HLEのtry-lockで忙しい場合は再試行を促す。ダイアログ再表示で消費状態を更新する。既存amiibo操作は変更しない。Androidコンパイルと端末検証は未実施。
+
+## Phase 26: フォークの更新通知とアプリ内更新
+
+利用者の追加要件: Arch Linux の pacman 管理版を除く配布バイナリは、フォークの更新通知およびアプリ内から更新可能にする。既存の公式版リリース検索を HTTPS の AlexanderGG-0520/alec-ofc-azhr/releases に変更し、公開済みかつ成果物のある厳密な yw-vX.Y.Z のみ対象とする。3要素比較で同版・旧版・不明な開発ビルドへの通知を避け、既存のprerelease選択を尊重する（現在の版自体が公開prereleaseの場合も通知する）。Qt配布ビルドとreleaseブランチdry-runで通知を有効化し、Arch PKGBUILDでは無効化する。Android dry-runのversionName/versionCodeは予定タグを使用する。現時点で通知の先はフォークのリリースページであり、直接ダウンロード・ハッシュ検証・プラットフォーム別インストール・再起動は未実装。公開済み全5タイトル互換性の検証は保留のまま。ビルドと実際のHTTP/TLS・端末検証は未実施。
