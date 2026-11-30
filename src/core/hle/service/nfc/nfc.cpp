@@ -166,10 +166,15 @@ void Module::Interface::StartDetection(Kernel::HLERequestContext& ctx) {
 
 void Module::Interface::StartOtherTagScanning(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
+    if (ctx.CommandHeader().raw != 0x001F0080) {
+        auto rb = rp.MakeBuilder(1, 0, false);
+        rb.Push(ResultInvalidArgument);
+        return;
+    }
     const auto scan_parameter = rp.Pop<u16>();
-    const auto scan_mask = rp.Pop<u32>();
-    LOG_INFO(Service_NFC, "[NFC-IPC] raw_scan param=0x{:04x} mask=0x{:08x}",
-             scan_parameter, scan_mask);
+    const auto scan_parameter2 = rp.Pop<u32>();
+    LOG_INFO(Service_NFC, "[NFC-IPC] raw_scan param=0x{:04x} param2=0x{:08x}",
+             scan_parameter, scan_parameter2);
 
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
     if (nfc->nfc_mode != CommunicationMode::TrainTag) {
@@ -185,9 +190,17 @@ void Module::Interface::StartOtherTagScanning(Kernel::HLERequestContext& ctx) {
 
 void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
+    if (ctx.CommandHeader().raw != 0x00200102) {
+        auto rb = rp.MakeBuilder(1, 0, false);
+        rb.Push(ResultInvalidArgument);
+        return;
+    }
     const auto input_size = rp.Pop<u32>();
     const auto output_size = rp.Pop<u32>();
     const auto timeout = rp.Pop<u64>();
+    // Consume the translated static-buffer descriptor and address. No data is read yet.
+    rp.Pop<u32>();
+    rp.Pop<u32>();
     LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command input_size={} output_size={} timeout_us={}",
               input_size, output_size, timeout);
 
