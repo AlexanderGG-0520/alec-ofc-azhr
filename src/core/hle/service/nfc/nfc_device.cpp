@@ -265,7 +265,7 @@ Result NfcDevice::StartRawDetection(bool diagnostic_tag) {
         // An explicitly selected raw image (imported or diagnostic), not an amiibo.
         device_state = DeviceState::TagFound;
         tag_in_range_event->Signal();
-        LOG_WARNING(Service_NFC, "[NFC-IPC] raw tag detected (read-only image)");
+        LOG_WARNING(Service_NFC, "[NFC-IPC] raw tag detected (diagnostic or imported image)");
     }
     LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_scan_state={}", static_cast<u32>(device_state));
     return ResultSuccess;

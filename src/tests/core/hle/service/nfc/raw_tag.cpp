@@ -149,6 +149,67 @@ TEST_CASE("Synthetic aura profiles differ only in aura and checksum", "[core][nf
     }
 }
 
+TEST_CASE("Synthetic raw tag writes enforce protection and isolate images", "[core][nfc][raw]") {
+    using namespace Service::NFC;
+    RawTagImage first{*MakeDiagnosticRawTag("yw3-aura-tenkuu"), false};
+    RawTagImage second = first;
+    const auto original = first.memory;
+    const std::array<u8, 6> command{0xa2, 0x0e, 1, 2, 3, 4};
+    CHECK(RawTagWrite(first, command, false) == RawWriteStatus::Protected);
+    CHECK(first.memory == original);
+    CHECK(RawTagWrite(first, std::span(command).first(5), true) == RawWriteStatus::Invalid);
+    CHECK(first.memory == original);
+    CHECK(RawTagWrite(first, command, true, 0) == RawWriteStatus::Invalid);
+    CHECK(first.memory == original);
+    auto invalid = command;
+    invalid[1] = 45;
+    CHECK(RawTagWrite(first, invalid, true) == RawWriteStatus::Invalid);
+    CHECK(first.memory == original);
+    invalid[1] = 9;
+    CHECK(RawTagWrite(first, invalid, true) == RawWriteStatus::Unsupported);
+    CHECK(first.memory == original);
+    first.memory[2 * 4 + 3] |= 1 << (0x0e - 8);
+    const auto locked = first.memory;
+    CHECK(RawTagWrite(first, command, true) == RawWriteStatus::Locked);
+    CHECK(first.memory == locked);
+    first.memory = original;
+    first.memory[0x28 * 4] |= 1;
+    auto dynamic = command;
+    dynamic[1] = 0x10;
+    const auto dynamic_locked = first.memory;
+    CHECK(RawTagWrite(first, dynamic, true) == RawWriteStatus::Locked);
+    CHECK(first.memory == dynamic_locked);
+    first.memory = original;
+    CHECK(RawTagWrite(first, command, true) == RawWriteStatus::Success);
+    const auto result = RawTagFastRead(first.memory, 0x0e, 0x0e, 4, true);
+    REQUIRE(result);
+    CHECK(*result == std::vector<u8>{1, 2, 3, 4});
+    CHECK(second.memory == original);
+    RawTagImage unprotected{*MakeDiagnosticRawTag("1"), false};
+    CHECK(RawTagWrite(unprotected, command, false) == RawWriteStatus::Success);
+    second.imported = true;
+    CHECK(RawTagWrite(second, command, true) == RawWriteStatus::Unsupported);
+    CHECK(second.memory == original);
+
+    // Model the observed third-block then second-block page update order.
+    RawTagImage updated{original, false};
+    const std::array<u8, 7> uid{0x04, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc};
+    const auto keys = DeriveYw3Keys(uid);
+    std::array<u8, 48> encrypted{};
+    std::copy_n(original.begin() + 24, encrypted.size(), encrypted.begin());
+    auto plain = Yw3Crypt(keys, encrypted);
+    plain[0x1d] = plain[0x2d] = plain[0x1f] = plain[0x2f] = 0;
+    const auto replacement = Yw3Crypt(keys, plain);
+    for (u8 page : {0x0e, 0x0f, 0x10, 0x11, 0x0a, 0x0b, 0x0c, 0x0d}) {
+        std::array<u8, 6> write{0xa2, page};
+        std::copy_n(replacement.begin() + (page - 6) * 4, 4, write.begin() + 2);
+        CHECK(RawTagWrite(updated, write, true) == RawWriteStatus::Success);
+    }
+    std::copy_n(updated.memory.begin() + 24, encrypted.size(), encrypted.begin());
+    CHECK(Yw3Crypt(keys, encrypted) == plain);
+    CHECK(Yw3ChecksumsValid(plain));
+}
+
 TEST_CASE("YW3 AES CTR uses the standard counter order", "[core][nfc][yw3]") {
     using namespace Service::NFC;
     Yw3Keys keys{};

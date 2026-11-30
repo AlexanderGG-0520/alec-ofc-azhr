@@ -40,6 +40,9 @@ public:
     RawTagAuthentication& RawAuthentication() {
         return raw_authentication;
     }
+    std::optional<std::optional<RawTagImage>>& RawImage() {
+        return raw_image;
+    }
     Result Mount();
     Result MountAmiibo();
     Result PartiallyMount();
@@ -97,6 +100,8 @@ private:
     bool is_initalized{};
     // Volatile RF session state: never serialized or shared with amiibo.
     RawTagAuthentication raw_authentication{};
+    // The virtual tag survives RF re-detection, but is private to this device instance.
+    std::optional<std::optional<RawTagImage>> raw_image;
     bool is_data_moddified{};
     bool is_app_area_open{};
     bool is_plain_amiibo{};

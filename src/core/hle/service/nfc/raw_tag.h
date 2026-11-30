@@ -18,6 +18,37 @@ constexpr std::size_t raw_page_size = 4;
 constexpr std::size_t raw_page_count = 45;
 using RawTagMemory = std::array<u8, raw_page_size * raw_page_count>;
 
+struct RawTagImage {
+    RawTagMemory memory{};
+    bool imported{};
+};
+
+enum class RawWriteStatus { Success, Invalid, Unsupported, Protected, Locked };
+
+inline RawWriteStatus RawTagWrite(RawTagImage& image, std::span<const u8> command,
+                                  bool authenticated, std::size_t output_capacity = 1) {
+    if (command.size() != 6 || command[0] != 0xa2 || command[1] >= raw_page_count ||
+        output_capacity < 1) {
+        return RawWriteStatus::Invalid;
+    }
+    const auto page = command[1];
+    if (image.imported || page < 0x0a || page > 0x11) {
+        return RawWriteStatus::Unsupported;
+    }
+    if (!authenticated && page >= image.memory[0x29 * raw_page_size + 3]) {
+        return RawWriteStatus::Protected;
+    }
+    const bool locked = page < 0x10
+                            ? (image.memory[2 * raw_page_size + 3] & (1U << (page - 8))) != 0
+                            : (image.memory[0x28 * raw_page_size] & 1U) != 0;
+    if (locked) {
+        return RawWriteStatus::Locked;
+    }
+    std::copy_n(command.begin() + 2, raw_page_size,
+                image.memory.begin() + page * raw_page_size);
+    return RawWriteStatus::Success;
+}
+
 struct RawTagCredentials {
     std::array<u8, 4> pwd;
     std::array<u8, 2> pack;

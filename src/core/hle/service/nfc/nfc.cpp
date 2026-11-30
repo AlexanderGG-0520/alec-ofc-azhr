@@ -84,11 +84,6 @@ namespace {
 // Not a YC chip dump or a claim about the real medal's format.
 constexpr UniqueSerialNumber diagnostic_raw_uid{0x04, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc};
 
-struct RawTagImage {
-    RawTagMemory memory{};
-    bool imported{};
-};
-
 UniqueSerialNumber RawTagUid(const RawTagMemory& memory) {
     return {memory[0], memory[1], memory[2], memory[4], memory[5], memory[6], memory[7]};
 }
@@ -106,10 +101,10 @@ const std::optional<RawTagCredentials>& GetDiagnosticCredentials() {
     return credentials;
 }
 
-// Select an immutable, process-local image on first use. A configured but invalid
-// file must not silently fall back to a synthetic tag. Restart to change images.
-const std::optional<RawTagImage>& GetRawTagImage() {
-    static const auto image = []() -> std::optional<RawTagImage> {
+// Load once per device; a missing or invalid file never falls back to a fixture.
+std::optional<RawTagImage>& GetRawTagImage(NfcDevice& device) {
+    auto& slot = device.RawImage();
+    if (!slot) slot.emplace([]() -> std::optional<RawTagImage> {
         const char* path = std::getenv("AZAHAR_NFC_RAW_TAG_FILE");
         if (path != nullptr && *path != '\0') {
             RawTagImage imported{};
@@ -133,8 +128,8 @@ const std::optional<RawTagImage>& GetRawTagImage() {
             }
         }
         return std::nullopt;
-    }();
-    return image;
+    }());
+    return *slot;
 }
 
 TagInfo MakeRawTagInfo(const RawTagImage& image) {
@@ -314,7 +309,7 @@ void Module::Interface::StartOtherTagScanning(Kernel::HLERequestContext& ctx) {
     }
 
     // Explicit process-local image or diagnostic opt-in, never enabled by default.
-    const auto& image = GetRawTagImage();
+    const auto& image = GetRawTagImage(*nfc->device);
     rb.Push(nfc->device->StartRawDetection(image.has_value()));
 }
 
@@ -334,7 +329,7 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
         rb.Push<u32>(0);
         return;
     }
-    // The selected image supports only read-only FAST_READ; no medal data is generated.
+    // Synthetic writes are limited to the diagnostic payload pages.
     const auto& command = rp.PopStaticBuffer();
     LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command input_size={} output_size={} timeout_us={}",
               input_size, output_size, timeout);
@@ -342,7 +337,7 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
     Result result = ResultInvalidOperation;
     if (nfc->nfc_mode == CommunicationMode::TrainTag &&
         nfc->device->GetCurrentState() == DeviceState::TagFound) {
-        const auto& image = GetRawTagImage();
+        auto& image = GetRawTagImage(*nfc->device);
         if (!image) {
             result = ResultInvalidOperation;
         } else if (input_size == 0 || input_size != command.size()) {
@@ -353,7 +348,35 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
             if (command.front() == 0xa2 && command.size() >= 2 && !image->imported) {
                 LOG_DEBUG(Service_NFC, "[NFC-IPC] synthetic_write page=0x{:02x}", command[1]);
             }
-            if (command.front() == 0x1b) {
+            if (command.front() == 0xa2) {
+                const auto status = RawTagWrite(*image, command,
+                    nfc->device->RawAuthentication().IsAuthenticated(), output_size);
+                switch (status) {
+                case RawWriteStatus::Invalid: result = ResultInvalidArgument; break;
+                case RawWriteStatus::Unsupported: result = ResultNotSupported; break;
+                case RawWriteStatus::Protected:
+                case RawWriteStatus::Locked: result = ResultOperationFailed; break;
+                case RawWriteStatus::Success: {
+                    const char* fixture = std::getenv("AZAHAR_NFC_TEST_TAG");
+                    if (!image->imported && command[1] == 0x0d && fixture &&
+                        std::string_view{fixture}.starts_with("yw3-aura-")) {
+                        std::array<u8, 48> encrypted{};
+                        std::copy_n(image->memory.begin() + 6 * raw_page_size, encrypted.size(),
+                                    encrypted.begin());
+                        const auto plain = Yw3Crypt(DeriveYw3Keys(RawTagUid(image->memory)), encrypted);
+                        LOG_DEBUG(Service_NFC,
+                                  "[NFC-IPC] synthetic_write_complete checksums={} aura2={} aura3={}",
+                                  Yw3ChecksumsValid(plain), (plain[0x1c] << 8) | plain[0x1d],
+                                  (plain[0x2c] << 8) | plain[0x2d]);
+                    }
+                    IPC::RequestBuilder rb = rp.MakeBuilder(2, 2);
+                    rb.Push(ResultSuccess);
+                    rb.Push<u32>(1);
+                    rb.PushStaticBuffer(std::vector<u8>{0x0a}, 0);
+                    return;
+                }
+                }
+            } else if (command.front() == 0x1b) {
                 // Explicit opt-in, synthetic YC fixture only; log no authentication bytes.
                 const char* compare = std::getenv("AZAHAR_NFC_COMPARE_YW3");
                 const char* fixture = std::getenv("AZAHAR_NFC_TEST_TAG");
@@ -563,7 +586,7 @@ void Module::Interface::GetTagInfo2(Kernel::HLERequestContext& ctx) {
 
     if (nfc->nfc_mode == CommunicationMode::TrainTag) {
         TagInfo2 tag_info{};
-        const auto& image = GetRawTagImage();
+        const auto& image = GetRawTagImage(*nfc->device);
         const bool detected = image && nfc->device->GetCurrentState() == DeviceState::TagFound;
         if (detected) {
             tag_info.uuid_length = static_cast<u16>(diagnostic_raw_uid.size());
@@ -593,7 +616,7 @@ void Module::Interface::GetTagInfo(Kernel::HLERequestContext& ctx) {
     LOG_INFO(Service_NFC, "called");
 
     if (nfc->nfc_mode == CommunicationMode::TrainTag) {
-        const auto& image = GetRawTagImage();
+        const auto& image = GetRawTagImage(*nfc->device);
         const bool detected = image && nfc->device->GetCurrentState() == DeviceState::TagFound;
         const TagInfo tag_info = detected ? MakeRawTagInfo(*image) : TagInfo{};
         if (detected) {
