@@ -62,6 +62,10 @@ add_executable(tests
     audio_core/merryhime_3ds_audio/audio_test_biquad_filter.cpp
 )
 
+if (ENABLE_GDBSTUB)
+    target_sources(tests PRIVATE core/gdbstub/breakpoint_instruction.cpp)
+endif()
+
 create_target_directory_groups(tests)
 
 if (BSD STREQUAL "NetBSD")
