@@ -241,6 +241,8 @@ Result NfcDevice::StartRawDetection(bool diagnostic_tag) {
         return ResultInvalidOperation;
     }
 
+    // Do not let a pending amiibo timeout remove a raw diagnostic tag.
+    system.CoreTiming().UnscheduleEvent(remove_amiibo_event, 0);
     // Raw mode must not reload an amiibo or signal detection without a tag by default.
     is_tag_in_range = false;
     amiibo_filename.clear();
@@ -250,10 +252,10 @@ Result NfcDevice::StartRawDetection(bool diagnostic_tag) {
     allowed_protocols = TagProtocol::All;
 
     if (diagnostic_tag) {
-        // A deliberate diagnostic fixture: no UID, contents or successful reads.
+        // A deliberate diagnostic fixture: metadata only, no tag contents or successful reads.
         device_state = DeviceState::TagFound;
         tag_in_range_event->Signal();
-        LOG_WARNING(Service_NFC, "[NFC-IPC] diagnostic raw tag detected (no tag data)");
+        LOG_WARNING(Service_NFC, "[NFC-IPC] diagnostic raw tag detected (metadata only)");
     }
     LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_scan_state={}", static_cast<u32>(device_state));
     return ResultSuccess;
