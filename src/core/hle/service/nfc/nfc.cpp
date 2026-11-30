@@ -17,6 +17,21 @@ SERIALIZE_EXPORT_IMPL(Service::NFC::Module)
 
 namespace Service::NFC {
 
+namespace {
+// Synthetic Type 2 tag identity for the opt-in raw NFC diagnostic fixture.
+// Not a YC chip dump or a claim about the real medal's format.
+constexpr UniqueSerialNumber diagnostic_raw_uid{0x04, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc};
+
+TagInfo MakeDiagnosticRawTagInfo() {
+    TagInfo info{};
+    info.uuid_length = static_cast<u16>(diagnostic_raw_uid.size());
+    info.protocol = PackedTagProtocol::TypeA;
+    info.tag_type = PackedTagType::Type2;
+    info.uuid = diagnostic_raw_uid;
+    return info;
+}
+} // namespace
+
 template <class Archive>
 void Module::serialize(Archive& ar, const unsigned int) {
     DEBUG_SERIALIZATION_POINT;
@@ -198,11 +213,15 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
     const auto input_size = rp.Pop<u32>();
     const auto output_size = rp.Pop<u32>();
     const auto timeout = rp.Pop<u64>();
-    // Consume the translated static-buffer descriptor and address. No data is read yet.
-    rp.Pop<u32>();
-    rp.Pop<u32>();
+    // Log only the opcode for the synthetic tag. Never log payload or credentials.
+    const auto& command = rp.PopStaticBuffer();
     LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command input_size={} output_size={} timeout_us={}",
               input_size, output_size, timeout);
+    if (nfc->nfc_mode == CommunicationMode::TrainTag &&
+        nfc->device->GetCurrentState() == DeviceState::TagFound && input_size > 0 &&
+        input_size <= command.size()) {
+        LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command opcode=0x{:02x}", command.front());
+    }
 
     // Do not return synthetic success or modify output buffers until a backend exists.
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
@@ -349,16 +368,23 @@ void Module::Interface::GetTagInfo2(Kernel::HLERequestContext& ctx) {
 
     LOG_INFO(Service_NFC, "called");
 
-    nfc->device->RescheduleTagRemoveEvent();
-
     if (nfc->nfc_mode == CommunicationMode::TrainTag) {
-        LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", nfc->nfc_mode);
+        TagInfo2 tag_info{};
+        const bool detected = nfc->device->GetCurrentState() == DeviceState::TagFound;
+        if (detected) {
+            tag_info.uuid_length = static_cast<u16>(diagnostic_raw_uid.size());
+            tag_info.tag_type = PackedTagType::Type2;
+            tag_info.uuid = diagnostic_raw_uid;
+            tag_info.protocol = TagProtocol::TypeA;
+            LOG_DEBUG(Service_NFC, "[NFC-IPC] diagnostic raw tag info2 uid_length=7 type=2");
+        }
         IPC::RequestBuilder rb = rp.MakeBuilder(25, 0);
-        rb.Push(ResultNotSupported);
-        rb.PushRaw<TagInfo2>({});
+        rb.Push(detected ? ResultSuccess : ResultInvalidOperation);
+        rb.PushRaw<TagInfo2>(tag_info);
         return;
     }
 
+    nfc->device->RescheduleTagRemoveEvent();
     TagInfo2 tag_info{};
     const auto result = nfc->device->GetTagInfo2(tag_info);
     IPC::RequestBuilder rb = rp.MakeBuilder(25, 0);
@@ -371,16 +397,19 @@ void Module::Interface::GetTagInfo(Kernel::HLERequestContext& ctx) {
 
     LOG_INFO(Service_NFC, "called");
 
-    nfc->device->RescheduleTagRemoveEvent();
-
     if (nfc->nfc_mode == CommunicationMode::TrainTag) {
-        LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", nfc->nfc_mode);
+        const bool detected = nfc->device->GetCurrentState() == DeviceState::TagFound;
+        const TagInfo tag_info = detected ? MakeDiagnosticRawTagInfo() : TagInfo{};
+        if (detected) {
+            LOG_DEBUG(Service_NFC, "[NFC-IPC] diagnostic raw tag info uid_length=7 type=2");
+        }
         IPC::RequestBuilder rb = rp.MakeBuilder(12, 0);
-        rb.Push(ResultNotSupported);
-        rb.PushRaw<TagInfo>({});
+        rb.Push(detected ? ResultSuccess : ResultInvalidOperation);
+        rb.PushRaw<TagInfo>(tag_info);
         return;
     }
 
+    nfc->device->RescheduleTagRemoveEvent();
     TagInfo tag_info{};
     const auto result = nfc->device->GetTagInfo(tag_info);
     IPC::RequestBuilder rb = rp.MakeBuilder(12, 0);
