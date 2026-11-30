@@ -69,7 +69,9 @@ build() {
   fi
   cmake -S . -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
+    -DAZAHAR_YW_RELEASE_TAG="${AZAHAR_YW_RELEASE_TAG:-}" \
     -DENABLE_QT=ON \
+    -DENABLE_QT_UPDATE_CHECKER=OFF \
     -DENABLE_SDL2=ON \
     -DENABLE_ROOM_STANDALONE=OFF \
     -DENABLE_DISCORD_RPC=ON \

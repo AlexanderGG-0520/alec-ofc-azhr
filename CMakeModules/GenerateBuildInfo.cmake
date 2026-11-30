@@ -71,14 +71,35 @@ macro(generate_build_info)
     set(REPO_NAME "")
     set(BUILD_VERSION "0")
     set(BUILD_FULLNAME "${GIT_SHORT_REV}")
-    if (NOT DEFINED GIT_TAG)
-        if ((DEFINED ENV{CI} AND DEFINED ENV{GITHUB_ACTIONS}))
-            if ($ENV{GITHUB_REF_TYPE} STREQUAL "tag")
-                set(GIT_TAG $ENV{GITHUB_REF_NAME})
-            endif()
-        elseif (EXISTS "${CMAKE_SOURCE_DIR}/GIT-COMMIT" AND EXISTS "${CMAKE_SOURCE_DIR}/GIT-TAG")
-            file(READ "${CMAKE_SOURCE_DIR}/GIT-TAG" GIT_TAG)
-            string(STRIP ${GIT_TAG} GIT_TAG)
+    # Published YW packages and release-branch dry runs must embed the intended
+    # tag, not the short SHA from a detached or shallow checkout. Do not use
+    # a nearest (non-exact) tag for ordinary development builds.
+    set(AZAHAR_YW_RELEASE_TAG "" CACHE STRING "Explicit YW release tag for packaging")
+    if (NOT "${AZAHAR_YW_RELEASE_TAG}" STREQUAL "")
+        if (NOT AZAHAR_YW_RELEASE_TAG MATCHES "^yw-v[0-9]+\\.[0-9]+\\.[0-9]+$")
+            message(FATAL_ERROR "Invalid AZAHAR_YW_RELEASE_TAG: ${AZAHAR_YW_RELEASE_TAG}")
+        endif()
+        set(GIT_TAG "${AZAHAR_YW_RELEASE_TAG}")
+    elseif (DEFINED ENV{GITHUB_ACTIONS} AND "$ENV{GITHUB_REF_TYPE}" STREQUAL "tag")
+        set(GIT_TAG "$ENV{GITHUB_REF_NAME}")
+    elseif (EXISTS "${CMAKE_SOURCE_DIR}/GIT-COMMIT" AND EXISTS "${CMAKE_SOURCE_DIR}/GIT-TAG")
+        file(READ "${CMAKE_SOURCE_DIR}/GIT-TAG" GIT_TAG)
+        string(STRIP "${GIT_TAG}" GIT_TAG)
+    elseif (GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
+        execute_process(COMMAND "${GIT_EXECUTABLE}" describe --exact-match --tags
+            --match "yw-v[0-9]*" HEAD
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            RESULT_VARIABLE YW_EXACT_TAG_RESULT
+            OUTPUT_VARIABLE YW_EXACT_TAG
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+        if (YW_EXACT_TAG_RESULT EQUAL 0 AND YW_EXACT_TAG MATCHES "^yw-v[0-9]+\\.[0-9]+\\.[0-9]+$")
+            set(GIT_TAG "${YW_EXACT_TAG}")
+        elseif (DEFINED ENV{GITHUB_ACTIONS} AND "$ENV{GITHUB_REF_TYPE}" STREQUAL "branch"
+                AND "$ENV{GITHUB_REF_NAME}" MATCHES "^release/(yw-v[0-9]+\\.[0-9]+\\.[0-9]+)$")
+            # A dry run can precede creation of the release tag. The branch
+            # explicitly names the intended release; the commit SHA is retained.
+            set(GIT_TAG "${CMAKE_MATCH_1}")
         endif()
     endif()
 

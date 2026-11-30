@@ -919,6 +919,7 @@ class EmulationFragment :
         )
 
         popupMenu.menuInflater.inflate(R.menu.menu_amiibo_options, popupMenu.menu)
+        popupMenu.menu.findItem(R.id.menu_virtual_yc_manager).isVisible = !BuildUtil.isGooglePlayBuild
 
         popupMenu.setOnMenuItemClickListener {
             when (it.itemId) {
@@ -929,6 +930,11 @@ class EmulationFragment :
 
                 R.id.menu_emulation_amiibo_remove -> {
                     NativeLibrary.removeAmiibo()
+                    true
+                }
+
+                R.id.menu_virtual_yc_manager -> {
+                    VirtualYcManagerDialog.show(requireActivity(), game.titleId)
                     true
                 }
 

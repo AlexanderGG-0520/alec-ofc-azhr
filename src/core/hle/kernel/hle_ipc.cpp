@@ -3,6 +3,9 @@
 // Refer to the license.txt file included.
 
 #include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <string_view>
 #include <vector>
 #include <boost/serialization/assume_abstract.hpp>
 #include <boost/serialization/shared_ptr.hpp>
@@ -19,6 +22,7 @@
 #include "core/hle/kernel/ipc_debugger/recorder.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/process.h"
+#include "core/hle/service/nfc/yc_game_profile.h"
 
 SERIALIZE_EXPORT_IMPL(Kernel::SessionRequestHandler)
 SERIALIZE_EXPORT_IMPL(Kernel::SessionRequestHandler::SessionDataBase)
@@ -293,6 +297,46 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer(u32_le* dst_cmdbuf,
             ASSERT_MSG(target_descriptor.size >= data.size(), "Static buffer data is too big");
 
             kernel.memory.WriteBlock(dst_process, target_address, data.data(), data.size());
+
+            // WriteBlock returns no transfer status. Report page mapping separately rather than
+            // claiming that a write succeeded based solely on the function returning.
+            if (dst_process.codeset &&
+                Service::NFC::GetYcGameProfile(dst_process.codeset->program_id) !=
+                    Service::NFC::YcGameProfile::Unknown &&
+                session && session->GetName() == "nfc:u_Server_Server" && CommandID() == 0x20) {
+                bool mapped = static_cast<u64>(target_address) + data.size() <= (1ULL << 32);
+                for (std::size_t offset = 0; mapped && offset < data.size();) {
+                    const auto addr = static_cast<VAddr>(target_address + offset);
+                    mapped = kernel.memory.IsValidVirtualAddress(dst_process, addr);
+                    offset += std::min<std::size_t>(
+                        Memory::CITRA_PAGE_SIZE - (addr & Memory::CITRA_PAGE_MASK),
+                        data.size() - offset);
+                }
+                LOG_DEBUG(Service_NFC,
+                          "[NFC-GUEST-BUFFER] title=0x{:016X} pid={} thread={} cmd=0x{:04X} "
+                          "buffer_id={} address=0x{:08X} size={} mapped={} transfer=unknown",
+                          dst_process.codeset->program_id, dst_process.process_id,
+                          thread ? thread->GetThreadId() : 0, CommandID(),
+                          buffer_info.buffer_id.Value(), target_address, data.size(), mapped);
+                // Opt-in diagnostic for the initial six-page raw read only.
+                // Read back from the same mapped guest process; never log UID or bytes.
+                const char* verify = std::getenv("AZAHAR_NFC_VERIFY_HEADER");
+                if (mapped && data.size() == 24 && verify &&
+                    std::string_view{verify} == "1") {
+                    std::array<u8, 24> received{};
+                    kernel.memory.ReadBlock(dst_process, target_address, received.data(),
+                                            received.size());
+                    constexpr std::array<u8, 12> expected{
+                        0xf5, 0x10, 0x12, 0x00, 0x42, 0x41,
+                        0x42, 0x4f, 0x00, 0x01, 0x00, 0x01};
+                    LOG_DEBUG(Service_NFC,
+                              "[NFC-YC-READBACK] title=0x{:016X} address=0x{:08X} "
+                              "bytes_equal={} header_match={}",
+                              dst_process.codeset->program_id, target_address,
+                              std::equal(data.begin(), data.end(), received.begin()),
+                              std::equal(expected.begin(), expected.end(), received.begin() + 12));
+                }
+            }
 
             dst_cmdbuf[i++] = target_address;
             break;

@@ -38,6 +38,7 @@
 #include "core/arm/arm_interface.h"
 #include "core/core.h"
 #include "core/gdbstub/gdbstub.h"
+#include "core/gdbstub/breakpoint_instruction.h"
 #include "core/gdbstub/hio.h"
 #include "core/gdbstub/thread_debug_info.h"
 #include "core/hle/kernel/process.h"
@@ -1279,16 +1280,15 @@ static void Continue() {
 static bool CommitBreakpoint(BreakpointType type, VAddr addr, u32 len) {
     BreakpointMap& p = GetBreakpointMap(type);
 
-    if (type == BreakpointType::Execute && len != 2 && len != 4) {
-        return false;
-    }
-
-    Breakpoint breakpoint;
+    Breakpoint breakpoint{};
     breakpoint.active = true;
     breakpoint.addr = addr;
     breakpoint.len = len;
-    Core::System::GetInstance().Memory().ReadBlock(*current_process, addr, breakpoint.inst.data(),
-                                                   len);
+    if (!BackupBreakpointInstruction(type, len, breakpoint.inst, [&](u8* data, u32 size) {
+            Core::System::GetInstance().Memory().ReadBlock(*current_process, addr, data, size);
+        })) {
+        return false;
+    }
 
     static constexpr std::array<u8, 4> btrap{0x70, 0x00, 0x20, 0xe1};
     static constexpr std::array<u8, 2> btrap_thumb{0x00, 0xBE};
@@ -1681,7 +1681,7 @@ static void Init(u16 port) {
     sockaddr_in saddr_server = {};
     saddr_server.sin_family = AF_INET;
     saddr_server.sin_port = htons(port);
-    saddr_server.sin_addr.s_addr = INADDR_ANY;
+    saddr_server.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
 #ifdef _WIN32
     WSAStartup(MAKEWORD(2, 2), &InitData);

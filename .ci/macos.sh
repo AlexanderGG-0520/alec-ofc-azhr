@@ -1,6 +1,6 @@
 #!/bin/bash -ex
 
-if [ "$GITHUB_REF_TYPE" == "tag" ]; then
+if [[ "${GITHUB_REF_TYPE:-}" == "tag" || ( "${GITHUB_REF_TYPE:-}" == "branch" && "${GITHUB_REF_NAME:-}" =~ ^release/yw-v[0-9]+\.[0-9]+\.[0-9]+$ ) ]]; then
 	export EXTRA_CMAKE_FLAGS=(-DENABLE_QT_UPDATE_CHECKER=ON)
 fi
 

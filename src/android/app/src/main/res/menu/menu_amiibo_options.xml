@@ -10,4 +10,8 @@
         android:id="@+id/menu_emulation_amiibo_remove"
         android:title="@string/menu_emulation_amiibo_remove" />
 
+    <item
+        android:id="@+id/menu_virtual_yc_manager"
+        android:title="@string/yc_manager_title" />
+
 </menu>

@@ -47,6 +47,12 @@ public:
 
         void RemoveAmiibo();
 
+        bool InsertVirtualYc(const std::string& path);
+        void RemoveVirtualYc();
+        std::string GetInsertedVirtualYcPath() const {
+            return nfc->device->GetInsertedVirtualYcPath();
+        }
+
     protected:
         /**
          * NFC::Initialize service function
@@ -95,6 +101,12 @@ public:
          *      1 : Result of function, 0 on success, otherwise error code
          */
         void StartDetection(Kernel::HLERequestContext& ctx);
+
+        /// Raw NFC scanning (0x001F0080).
+        void StartOtherTagScanning(Kernel::HLERequestContext& ctx);
+
+        /// Raw command handler (0x00200102); diagnostic FAST_READ only.
+        void SendTagCommand(Kernel::HLERequestContext& ctx);
 
         /**
          * NFC::StopDetection service function

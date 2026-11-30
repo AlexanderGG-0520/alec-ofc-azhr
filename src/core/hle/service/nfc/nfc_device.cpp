@@ -21,6 +21,9 @@ SERVICE_CONSTRUCT_IMPL(Service::NFC::NfcDevice)
 namespace Service::NFC {
 template <class Archive>
 void NfcDevice::serialize(Archive& ar, const unsigned int) {
+    if constexpr (Archive::is_loading::value) {
+        raw_authentication.Reset();
+    }
     ar & tag_in_range_event;
     ar & tag_out_of_range_event;
     ar & is_initalized;
@@ -51,6 +54,29 @@ NfcDevice::NfcDevice(Core::System& system_) : system{system_} {
 }
 
 NfcDevice::~NfcDevice() = default;
+
+bool NfcDevice::InsertVirtualYc(const std::string& path) {
+    auto memory = LoadVirtualYc(path);
+    if (!memory || device_state == DeviceState::TagMounted ||
+        device_state == DeviceState::TagPartiallyMounted || device_state == DeviceState::TagFound) {
+        return false;
+    }
+    raw_image = RawTagImage{*memory, false, path};
+    raw_inserted = true;
+    raw_authentication.Reset();
+    if (device_state == DeviceState::SearchingForTag) {
+        device_state = DeviceState::TagFound;
+        tag_out_of_range_event->Clear();
+        tag_in_range_event->Signal();
+    }
+    return true;
+}
+
+void NfcDevice::RemoveVirtualYc() {
+    raw_inserted = false;
+    raw_authentication.Reset();
+    CloseAmiibo();
+}
 
 bool NfcDevice::LoadAmiibo(std::string filename) {
     FileUtil::IOFile amiibo_file(filename, "rb");
@@ -114,12 +140,14 @@ bool NfcDevice::LoadAmiibo(std::string filename) {
 }
 
 void NfcDevice::UnloadAmiibo() {
+    raw_authentication.Reset();
     is_tag_in_range = false;
     amiibo_filename = "";
     CloseAmiibo();
 }
 
 void NfcDevice::CloseAmiibo() {
+    raw_authentication.Reset();
     if (device_state == DeviceState::NotInitialized || device_state == DeviceState::Initialized ||
         device_state == DeviceState::SearchingForTag || device_state == DeviceState::TagRemoved) {
         return;
@@ -148,6 +176,7 @@ std::shared_ptr<Kernel::Event> NfcDevice::GetDeactivateEvent() const {
 }
 
 void NfcDevice::Initialize() {
+    raw_authentication.Reset();
     device_state = DeviceState::Initialized;
     encrypted_tag.file = {};
     tag.file = {};
@@ -155,6 +184,7 @@ void NfcDevice::Initialize() {
 }
 
 void NfcDevice::Finalize() {
+    raw_authentication.Reset();
     if (device_state == DeviceState::TagMounted) {
         ResetTagScanState();
     }
@@ -186,6 +216,7 @@ Result NfcDevice::StartCommunication() {
 }
 
 Result NfcDevice::StopCommunication() {
+    raw_authentication.Reset();
     const auto connection_result = CheckConnectionState();
     if (connection_result.IsError()) {
         return connection_result;
@@ -231,7 +262,40 @@ Result NfcDevice::StartDetection(TagProtocol allowed_protocol) {
     return ResultSuccess;
 }
 
+Result NfcDevice::StartRawDetection(bool diagnostic_tag) {
+    const auto connection_result = CheckConnectionState();
+    if (connection_result.IsError()) {
+        return connection_result;
+    }
+    if (!is_initalized || communication_state != CommunicationState::Initialized ||
+        (device_state != DeviceState::Initialized && device_state != DeviceState::TagRemoved)) {
+        return ResultInvalidOperation;
+    }
+
+    raw_authentication.Reset();
+
+    // Do not let a pending amiibo timeout remove a raw diagnostic tag.
+    system.CoreTiming().UnscheduleEvent(remove_amiibo_event, 0);
+    // Raw mode must not reload an amiibo or signal detection without a tag by default.
+    is_tag_in_range = false;
+    amiibo_filename.clear();
+    tag_in_range_event->Clear();
+    tag_out_of_range_event->Clear();
+    device_state = DeviceState::SearchingForTag;
+    allowed_protocols = TagProtocol::All;
+
+    if (diagnostic_tag) {
+        // An explicitly selected raw image (imported or diagnostic), not an amiibo.
+        device_state = DeviceState::TagFound;
+        tag_in_range_event->Signal();
+        LOG_WARNING(Service_NFC, "[NFC-IPC] raw tag detected (diagnostic or imported image)");
+    }
+    LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_scan_state={}", static_cast<u32>(device_state));
+    return ResultSuccess;
+}
+
 Result NfcDevice::StopDetection() {
+    raw_authentication.Reset();
     const auto connection_result = CheckConnectionState();
     if (connection_result.IsError()) {
         return connection_result;

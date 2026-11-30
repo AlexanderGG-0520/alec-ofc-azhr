@@ -42,8 +42,8 @@ NFC_U::NFC_U(std::shared_ptr<Module> nfc) : Module::Interface(std::move(nfc), "n
         {0x001C, nullptr, "Unknown0x1C"},
         {0x001D, nullptr, "Unknown0x1D"},
         {0x001E, nullptr, "Unknown0x1E"},
-        {0x001F, nullptr, "Unknown0x1F"},
-        {0x0020, nullptr, "Unknown0x20"},
+        {0x001F, &NFC_U::StartOtherTagScanning, "StartOtherTagScanning"},
+        {0x0020, &NFC_U::SendTagCommand, "SendTagCommand"},
         {0x0021, nullptr, "Unknown0x21"},
         {0x0022, nullptr, "Unknown0x22"},
         // clang-format on

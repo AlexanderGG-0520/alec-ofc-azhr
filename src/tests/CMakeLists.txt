@@ -2,6 +2,7 @@ add_executable(tests
     common/bit_field.cpp
     common/file_util.cpp
     common/tar_header.cpp
+    common/yw_update_version.cpp
     common/android_game_config.cpp
     common/param_package.cpp
     common/slot_vector.cpp
@@ -17,6 +18,7 @@ add_executable(tests
     core/file_sys/certificate.cpp
     core/file_sys/bundle_cia.cpp
     core/hle/service/am/bundle_cia_handler.cpp
+    core/hle/service/nfc/raw_tag.cpp
     core/file_sys/ywb_save_date.cpp
     core/file_sys/plugin_3gx.cpp
     core/file_sys/level256_signature.cpp
@@ -60,6 +62,10 @@ add_executable(tests
     audio_core/merryhime_3ds_audio/merry_audio/service_fixture.h
     audio_core/merryhime_3ds_audio/audio_test_biquad_filter.cpp
 )
+
+if (ENABLE_GDBSTUB)
+    target_sources(tests PRIVATE core/gdbstub/breakpoint_instruction.cpp)
+endif()
 
 create_target_directory_groups(tests)
 

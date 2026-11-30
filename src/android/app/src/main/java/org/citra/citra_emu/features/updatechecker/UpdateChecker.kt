@@ -4,13 +4,22 @@
 
 package org.citra.citra_emu.features.updatechecker
 
+import android.content.Context
+import android.content.pm.PackageManager
+import java.io.File
 import java.net.HttpURLConnection
+import java.security.MessageDigest
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.net.URL
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.longOrNull
+import org.citra.citra_emu.BuildConfig
 import org.citra.citra_emu.utils.Log
 
 object UpdateChecker {
@@ -21,6 +30,7 @@ object UpdateChecker {
             val url = URL(urlString)
             connection = url.openConnection() as HttpURLConnection
             connection.requestMethod = "GET"
+            connection.instanceFollowRedirects = false
             connection.connectTimeout = 15.seconds.inWholeMilliseconds.toInt()
             connection.readTimeout = 15.seconds.inWholeMilliseconds.toInt()
 
@@ -44,71 +54,151 @@ object UpdateChecker {
         }
     }
 
-    private fun String.stripQuotes(): String? {
-        if (this.first() != '"' || this.last() != '"') {
-            return null
+    private val versionPattern = Regex("^yw-v([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
+
+    private fun version(tag: String): List<Int>? {
+        val match = versionPattern.matchEntire(tag) ?: return null
+        return match.groupValues.drop(1).map { it.toIntOrNull() ?: return null }
+    }
+
+    private fun newer(left: List<Int>, right: List<Int>): Boolean {
+        for (i in 0..2) {
+            if (left[i] != right[i]) return left[i] > right[i]
         }
-        return this.drop(1).dropLast(1)
+        return false
     }
 
     fun getLatestRelease(includePrereleases: Boolean): String? {
-        val updateCheckUrl = "https://api.github.com"
-        var updateCheckPath = "/repos/azahar-emu/azahar"
-        if (includePrereleases) { // This can return either a prerelease or a stable release,
-            // whichever is more recent.
-            val updateCheckTagsPath = "$updateCheckPath/tags"
-            val updateCheckReleasesPath = "$updateCheckPath/releases"
-
-            val tagsResponse = getResponse(updateCheckUrl + updateCheckTagsPath)
-            val releasesResponse = getResponse(updateCheckUrl + updateCheckReleasesPath)
-
-            if (tagsResponse.isNullOrEmpty() || releasesResponse.isNullOrEmpty()) {
-                return null
+        val current = version(BuildConfig.GIT_VERSION) ?: return null
+        val response = getResponse(
+            "https://api.github.com/repos/AlexanderGG-0520/alec-ofc-azhr/releases?per_page=100"
+        ) ?: return null
+        return try {
+            val releases = Json.decodeFromString<JsonArray>(response).map { it.jsonObject }
+            fun published(release: kotlinx.serialization.json.JsonObject) =
+                release["draft"]?.jsonPrimitive?.booleanOrNull == false
+            fun prerelease(release: kotlinx.serialization.json.JsonObject) =
+                release["prerelease"]?.jsonPrimitive?.booleanOrNull == true
+            fun tag(release: kotlinx.serialization.json.JsonObject) =
+                release["tag_name"]?.jsonPrimitive?.content.orEmpty()
+            val allowPrereleases = includePrereleases || releases.any {
+                published(it) && tag(it) == BuildConfig.GIT_VERSION && prerelease(it)
             }
+            var best = current
+            var selected: String? = null
+            for (release in releases) {
+                if (!published(release) || (!allowPrereleases && prerelease(release))) continue
+                if ((release["assets"] as? JsonArray).isNullOrEmpty()) continue
+                val candidate = tag(release)
+                val value = version(candidate) ?: continue
+                if (newer(value, best)) {
+                    best = value
+                    selected = candidate
+                }
+            }
+            selected
+        } catch (e: Exception) {
+            Log.error("[UpdateChecker] Invalid YW release metadata: $e")
+            null
+        }
+    }
 
-            var latestTag: String?
+    /** Returns only a verified newer vanilla APK for the installed application. */
+    suspend fun downloadApk(context: Context, tag: String): File {
+        val current = version(BuildConfig.GIT_VERSION) ?: error("Not a release build")
+        val target = version(tag) ?: error("Invalid release tag")
+        require(newer(target, current))
+        val response = getResponse(
+            "https://api.github.com/repos/AlexanderGG-0520/alec-ofc-azhr/releases/tags/$tag"
+        ) ?: error("Could not obtain release metadata")
+        val release = Json.parseToJsonElement(response).jsonObject
+        require(release["draft"]?.jsonPrimitive?.booleanOrNull == false)
+        require(release["tag_name"]?.jsonPrimitive?.content == tag)
+        val assets = release["assets"] as? JsonArray ?: error("Missing release assets")
+        val candidates = assets.map { it.jsonObject }.filter {
+            val name = it["name"]?.jsonPrimitive?.content.orEmpty()
+            name == "azahar-$tag-android-arm64.apk"
+        }
+        val asset = candidates.singleOrNull() ?: error("No unique vanilla APK")
+        val url = asset["browser_download_url"]?.jsonPrimitive?.content ?: error("Missing URL")
+        val expected = asset["digest"]?.jsonPrimitive?.content.orEmpty()
+        require(Regex("^sha256:[0-9a-fA-F]{64}$").matches(expected))
+        val size = asset["size"]?.jsonPrimitive?.longOrNull ?: error("Missing size")
+        require(size in 1L..1_073_741_824L)
+        val initial = URL(url)
+        require(initial.protocol == "https" && initial.host == "github.com" &&
+            initial.userInfo == null && initial.port in listOf(-1, 443) &&
+            initial.query == null && initial.ref == null &&
+            initial.path == "/AlexanderGG-0520/alec-ofc-azhr/releases/download/$tag/azahar-$tag-android-arm64.apk")
+        val directory = File(context.cacheDir, "yw-updates")
+        check(directory.isDirectory || directory.mkdirs())
+        val temporary = File.createTempFile("download-", ".apk", directory)
+        var success = false
+        try {
+            var next = initial
+            var connection: HttpURLConnection? = null
             try {
-                latestTag = Json.decodeFromString<JsonArray>(
-                    tagsResponse
-                )[0].jsonObject["name"].toString().stripQuotes()
-            } catch (e: Exception) {
-                Log.error("[UpdateChecker] JSON decode failed: $e")
-                return null
+                for (redirect in 0..5) {
+                    currentCoroutineContext().ensureActive()
+                    require(next.protocol == "https" && next.host in setOf(
+                        "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"
+                    ))
+                    val request = next.openConnection() as HttpURLConnection
+                    connection = request
+                    request.instanceFollowRedirects = false
+                    request.connectTimeout = 15_000
+                    request.readTimeout = 30_000
+                    val status = request.responseCode
+                    if (status == HttpURLConnection.HTTP_OK) break
+                    require(status in setOf(301, 302, 303, 307, 308))
+                    val location = request.getHeaderField("Location") ?: error("Missing redirect")
+                    next = URL(next, location)
+                    request.disconnect()
+                    connection = null
+                }
+                val request = connection ?: error("Too many redirects")
+                require(request.responseCode == HttpURLConnection.HTTP_OK)
+                val digest = MessageDigest.getInstance("SHA-256")
+                var written = 0L
+                request.inputStream.use { input ->
+                    temporary.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            written += count
+                            require(written <= size)
+                            digest.update(buffer, 0, count)
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                require(written == size && actual.equals(expected.substringAfter(':'), true))
+            } finally {
+                connection?.disconnect()
             }
-            if (latestTag.isNullOrEmpty()) {
-                Log.error("[UpdateChecker] Failed to strip quotes from tag or tag was blank")
-                return null
-            }
-            val latestTagHasRelease = releasesResponse.contains("\"$latestTag\"")
-            // If there is a newer tag, but that tag has no associated release, don't prompt the
-            // user to update.
-            if (!latestTagHasRelease) {
-                return null
-            }
-
-            return latestTag
-        } else { // Stable releases only
-            updateCheckPath += "/releases/latest"
-            val response = getResponse(updateCheckUrl + updateCheckPath)
-
-            if (response.isNullOrEmpty()) {
-                return null
-            }
-
-            var latestTag: String?
-            try {
-                latestTag = Json.decodeFromString<JsonElement>(
-                    response
-                ).jsonObject["tag_name"].toString().stripQuotes()
-            } catch (e: Exception) {
-                Log.error("[UpdateChecker] JSON decode failed: $e")
-                return null
-            }
-            if (latestTag.isNullOrEmpty()) {
-                Log.error("[UpdateChecker] Failed to strip quotes from tag or tag was blank")
-                return null
-            }
-            return latestTag
+            val pm = context.packageManager
+            @Suppress("DEPRECATION")
+            val archive = pm.getPackageArchiveInfo(temporary.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                ?: error("Invalid APK")
+            @Suppress("DEPRECATION")
+            val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            require(archive.packageName == installed.packageName)
+            require(archive.longVersionCode > installed.longVersionCode)
+            val installedSigners = installed.signingInfo?.apkContentsSigners?.toSet()
+                ?: error("Missing installed signer")
+            val archiveSigners = archive.signingInfo?.apkContentsSigners?.toSet()
+                ?: error("Missing APK signer")
+            require(installedSigners.isNotEmpty() && installedSigners == archiveSigners)
+            currentCoroutineContext().ensureActive()
+            val result = File(directory, "update.apk")
+            check(temporary.renameTo(result))
+            success = true
+            return result
+        } finally {
+            if (!success) temporary.delete()
         }
     }
 }

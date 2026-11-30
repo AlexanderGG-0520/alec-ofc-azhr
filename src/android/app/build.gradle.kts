@@ -265,6 +265,18 @@ ktlint {
     version = "1.8.0"
 }
 
+// Use the same release version during a pre-tag release-branch dry run.
+fun getYwReleaseTag(): String? {
+    System.getenv("GIT_TAG_NAME")?.let { if (it.isNotBlank()) return it }
+    val ref = System.getenv("GITHUB_REF_NAME") ?: return null
+    return when (System.getenv("GITHUB_REF_TYPE")) {
+        "tag" -> ref
+        "branch" -> Regex("^release/(yw-v[0-9]+\\.[0-9]+\\.[0-9]+)$")
+            .matchEntire(ref)?.groupValues?.get(1)
+        else -> null
+    }
+}
+
 fun getGitVersion(): String {
     var versionName = "0.0"
 
@@ -281,7 +293,7 @@ fun getGitVersion(): String {
     }
 
     if (System.getenv("GITHUB_ACTIONS") != null) {
-        val gitTag = System.getenv("GIT_TAG_NAME")
+        val gitTag = getYwReleaseTag()
         versionName = gitTag ?: versionName
     }
 
@@ -293,7 +305,7 @@ fun getGitVersion(): String {
  * The existing time-based value remains in use for development builds without a release tag.
  */
 fun computeReleaseVersionCode(): Int? {
-    val releaseTag = System.getenv("GIT_TAG_NAME") ?: return null
+    val releaseTag = getYwReleaseTag() ?: return null
     val version = Regex("^yw-v([0-9]+)\\.([0-9]+)\\.([0-9]+)$").matchEntire(releaseTag) ?: return null
     val (majorText, minorText, patchText) = version.destructured
     val major = majorText.toLong()

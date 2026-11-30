@@ -14,7 +14,10 @@
 #include <unordered_map>
 #include <QEventLoop>
 #include <QFileDialog>
+#include <QFileSystemWatcher>
 #include <QFutureWatcher>
+#include <QTemporaryDir>
+#include <QStandardPaths>
 #include <QIcon>
 #include <QLabel>
 #include <QMessageBox>
@@ -33,6 +36,7 @@
 #endif
 #ifdef _WIN32
 #include <shlobj.h>
+#include <shellapi.h>
 #include <windows.h>
 #else
 #include <getopt.h>
@@ -117,6 +121,8 @@
 #include "core/hle/service/am/bundle_cia_handler.h"
 #include "core/hle/service/fs/archive.h"
 #include "core/hle/service/nfc/nfc.h"
+#include "core/hle/service/nfc/yc_aura_catalog.h"
+#include "core/hle/service/nfc/yc_game_profile.h"
 #include "core/loader/loader.h"
 #include "core/movie.h"
 #include "core/savestate.h"
@@ -256,14 +262,6 @@ static bool ShouldCheckForPrereleaseUpdates() {
     return (IsPrereleaseBuild() || using_prerelease_channel);
 }
 
-static int GetMajorVersion(const std::string& version) {
-    size_t dot = version.find('.');
-    try {
-        return std::stoi(version.substr(0, dot));
-    } catch (...) {
-        return 0;
-    }
-}
 #endif
 
 GMainWindow::GMainWindow(Core::System& system_)
@@ -521,14 +519,7 @@ GMainWindow::GMainWindow(Core::System& system_)
             const std::optional<std::string> latest_release_tag =
                 UpdateChecker::GetLatestRelease(ShouldCheckForPrereleaseUpdates());
 
-            if (latest_release_tag && latest_release_tag.value() != Common::g_build_fullname) {
-                const int latest_major_version = GetMajorVersion(latest_release_tag.value());
-                const int current_major_version = GetMajorVersion(Common::g_build_fullname);
-                if (current_major_version <= latest_major_version) {
-                    return QString::fromStdString(latest_release_tag.value());
-                }
-            }
-            return QString{};
+            return latest_release_tag ? QString::fromStdString(*latest_release_tag) : QString{};
         });
         QObject::connect(&update_watcher, &QFutureWatcher<QString>::finished, this,
                          &GMainWindow::OnEmulatorUpdateAvailable);
@@ -1145,6 +1136,434 @@ void GMainWindow::ConnectMenuEvents() {
     connect_menu(ui->action_Exit, &QMainWindow::close, QAction::QuitRole);
     connect_menu(ui->action_Load_Amiibo, &GMainWindow::OnLoadAmiibo);
     connect_menu(ui->action_Remove_Amiibo, &GMainWindow::OnRemoveAmiibo);
+    auto* yc_manager = new QAction(tr("Virtual YC Chip Manager…"), this);
+    ui->menu_File->insertAction(ui->menu_Amiibo->menuAction(), yc_manager);
+    connect_menu(yc_manager, [this] {
+        if (auto* existing = findChild<QDialog*>(QStringLiteral("virtual_yc_manager"))) {
+            existing->showNormal();
+            existing->raise();
+            existing->activateWindow();
+            return;
+        }
+
+        const QString library = QDir(QString::fromStdString(
+            FileUtil::GetUserPath(FileUtil::UserPath::UserDir))).filePath(QStringLiteral("yc-chips"));
+        if (!QDir().mkpath(library)) {
+            QMessageBox::warning(this, tr("Virtual YC Chip"), tr("Could not create the chip library."));
+            return;
+        }
+
+        auto* dialog = new QDialog(this);
+        dialog->setObjectName(QStringLiteral("virtual_yc_manager"));
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(tr("Virtual YC Chip Manager"));
+        dialog->resize(640, 480);
+        auto* layout = new QVBoxLayout(dialog);
+        auto* description = new QLabel(
+            tr("The YW3 and YWB2 catalogs share names and numbers 1–96. Sealing uses "
+               "999 in YW3 and 97 in YWB2. Only selected Yo-ki have been tested in-game. "
+               "Saved chips retain their original raw number."), dialog);
+        description->setWordWrap(true);
+        layout->addWidget(description);
+        auto* game_profile = new QLabel(dialog);
+        game_profile->setWordWrap(true);
+        layout->addWidget(game_profile);
+        const auto update_game_profile = [this, game_profile] {
+            using Service::NFC::YcGameProfile;
+            const auto profile = Service::NFC::GetYcGameProfile(game_title_id);
+            QString game;
+            switch (profile) {
+            case YcGameProfile::Yw3Sushi:
+                game = tr("YW3 Sushi (experimental)");
+                break;
+            case YcGameProfile::Yw3Tempura:
+                game = tr("YW3 Tempura (experimental)");
+                break;
+            case YcGameProfile::Yw3Sukiyaki:
+                game = tr("YW3 Sukiyaki (Sky verified)");
+                break;
+            case YcGameProfile::Ywb2Sword:
+                game = tr("YWB2 Sword (not yet verified)");
+                break;
+            case YcGameProfile::Ywb2Magnum:
+                game = tr("YWB2 Magnum");
+                break;
+            default:
+                game = tr("No recognized YC game");
+                break;
+            }
+            game_profile->setText(tr("Running game: %1").arg(game));
+        };
+
+        auto* catalog = new QComboBox(dialog);
+        catalog->addItem(tr("YWB2 catalog"), false);
+        catalog->addItem(tr("YW3 catalog"), true);
+        layout->addWidget(catalog);
+        const auto aura_label = [this, catalog](u16 value) {
+            if (value == 0) {
+                return tr("Consumed / empty");
+            }
+            const bool yw3 = catalog->currentData().toBool();
+            const auto name = yw3 ? Service::NFC::Yw3AuraName(value)
+                                  : Service::NFC::Ywb2AuraName(value);
+            if (name.empty()) {
+                if ((yw3 && value == 97) || (!yw3 && value == 999)) {
+                    return tr("Sealing (other game's number; compatibility unverified)");
+                }
+                return tr("Unknown Yo-ki %1").arg(value);
+            }
+            const QString japanese = QString::fromUtf8(reinterpret_cast<const char*>(name.data()),
+                                                        static_cast<int>(name.size()));
+            if (yw3 && Service::NFC::IsYw3AuraUnlockVerified(value)) {
+                return tr("%1 (verified in Sukiyaki)").arg(japanese);
+            }
+            if (!yw3 && Service::NFC::IsYwb2AuraUnlockVerified(value)) {
+                return tr("%1 (verified in Magnum)").arg(japanese);
+            }
+            if (!yw3 && Service::NFC::IsYwb2AuraOutsidePublicList(value)) {
+                return tr("%1 (unlock eligibility unknown)").arg(japanese);
+            }
+            return tr("%1 (unverified)").arg(japanese);
+        };
+
+        auto* library_group = new QGroupBox(tr("Saved chips"), dialog);
+        auto* library_layout = new QVBoxLayout(library_group);
+        auto* chips = new QListWidget(library_group);
+        chips->setAccessibleName(tr("Saved chips"));
+        library_layout->addWidget(chips);
+        auto* library_buttons = new QHBoxLayout;
+        auto* insert = new QPushButton(tr("Insert selected"), library_group);
+        auto* remove = new QPushButton(tr("Eject chip"), library_group);
+        auto* rename = new QPushButton(tr("Rename"), library_group);
+        auto* erase = new QPushButton(tr("Delete"), library_group);
+        auto* refresh_button = new QPushButton(tr("Refresh"), library_group);
+        for (auto* button : {insert, remove, rename, erase, refresh_button}) {
+            library_buttons->addWidget(button);
+        }
+        library_layout->addLayout(library_buttons);
+        auto* active = new QLabel(library_group);
+        active->setWordWrap(true);
+        library_layout->addWidget(active);
+        layout->addWidget(library_group, 1);
+
+        auto* create_group = new QGroupBox(tr("Create a chip"), dialog);
+        auto* form = new QFormLayout(create_group);
+        auto* name = new QLineEdit(create_group);
+        name->setPlaceholderText(tr("Name for the new chip"));
+        auto* aura = new QComboBox(create_group);
+        auto* search = new QLineEdit(create_group);
+        search->setPlaceholderText(tr("Search by Yo-ki name or number"));
+        // Keep the combo box non-editable so only catalog IDs can be generated.
+        auto* create = new QPushButton(tr("Create chip"), create_group);
+        auto* raw_mode = new QCheckBox(tr("Use raw Yo-ki number (experimental)"), create_group);
+        auto* raw_number = new QSpinBox(create_group);
+        raw_number->setRange(0, 65535);
+        raw_number->setValue(82);
+        raw_number->setToolTip(tr("Experimental 16-bit payload field; not all values are valid."));
+        const auto populate_auras = [aura, aura_label, create, raw_mode, catalog](const QString& query) {
+            const QVariant previous = aura->currentData();
+            const QString filter = query.trimmed();
+            const QSignalBlocker blocker(aura);
+            aura->clear();
+            for (int i = 1; i <= static_cast<int>(Service::NFC::ywb2_aura_names.size()); ++i) {
+                const u16 number = Service::NFC::AuraNumberForCatalogIndex(
+                    static_cast<u16>(i), catalog->currentData().toBool());
+                const QString label = aura_label(number);
+                if (filter.isEmpty() || label.contains(filter, Qt::CaseInsensitive) ||
+                    QString::number(number).contains(filter)) {
+                    aura->addItem(QStringLiteral("%1 — %2").arg(number).arg(label), number);
+                }
+            }
+            const u16 previous_number = static_cast<u16>(previous.toUInt());
+            const u16 wanted = previous_number == 97 || previous_number == 999
+                                   ? Service::NFC::AuraNumberForCatalogIndex(
+                                         97, catalog->currentData().toBool())
+                                   : previous.isValid() ? previous_number : 82;
+            const int restored = aura->findData(wanted);
+            if (restored >= 0) {
+                aura->setCurrentIndex(restored);
+            }
+            create->setEnabled(raw_mode->isChecked() || aura->count() != 0);
+        };
+        const auto update_input_mode = [aura, search, raw_mode, raw_number, create] {
+            const bool raw = raw_mode->isChecked();
+            aura->setEnabled(!raw);
+            search->setEnabled(!raw);
+            raw_number->setEnabled(raw);
+            create->setEnabled(raw || aura->count() != 0);
+        };
+        populate_auras(QString{});
+        update_input_mode();
+        connect(raw_mode, &QCheckBox::toggled, dialog, update_input_mode);
+        connect(search, &QLineEdit::textChanged, dialog, populate_auras);
+        form->addRow(tr("Chip name"), name);
+        form->addRow(tr("Search"), search);
+        form->addRow(tr("Yo-ki"), aura);
+        form->addRow(raw_mode);
+        form->addRow(tr("Raw Yo-ki number"), raw_number);
+        form->addRow(create);
+        layout->addWidget(create_group);
+
+        auto* message = new QLabel(dialog);
+        message->setWordWrap(true);
+        layout->addWidget(message);
+        auto* close = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+        connect(close, &QDialogButtonBox::rejected, dialog, &QDialog::close);
+        layout->addWidget(close);
+
+        const auto selected_path = [chips]() {
+            const auto* item = chips->currentItem();
+            return item ? item->data(Qt::UserRole).toString() : QString{};
+        };
+        const auto active_path = [this]() {
+            if (!emu_thread || !system.IsPoweredOn()) {
+                return QString{};
+            }
+            std::scoped_lock lock{system.Kernel().GetHLELock()};
+            auto nfc = system.ServiceManager().GetService<Service::NFC::Module::Interface>("nfc:u");
+            return nfc ? QString::fromStdString(nfc->GetInsertedVirtualYcPath()) : QString{};
+        };
+        const auto update_controls = [this, chips, active, insert, remove, rename, erase,
+                                      selected_path, active_path] {
+            const QString selected = selected_path();
+            const QString inserted = active_path();
+            const bool has_selection = !selected.isEmpty();
+            const bool selected_in_use = has_selection && selected == inserted;
+            const bool game_open = emu_thread && system.IsPoweredOn();
+            active->setText(inserted.isEmpty()
+                                ? tr("No virtual chip inserted")
+                                : tr("Inserted: %1").arg(QFileInfo(inserted).completeBaseName()));
+            insert->setEnabled(game_open && has_selection && inserted.isEmpty() &&
+                               chips->currentItem()->data(Qt::UserRole + 1).toBool());
+            remove->setEnabled(game_open && !inserted.isEmpty());
+            rename->setEnabled(has_selection && !selected_in_use);
+            erase->setEnabled(has_selection && !selected_in_use);
+        };
+        const auto refresh = [this, chips, library, aura_label, selected_path, update_controls] {
+            const QString selected = selected_path();
+            {
+                const QSignalBlocker blocker(chips);
+                chips->clear();
+                const auto files = QDir(library).entryInfoList(
+                    {QStringLiteral("*.ayc")}, QDir::Files | QDir::NoSymLinks,
+                    QDir::Name | QDir::IgnoreCase);
+                for (const auto& file : files) {
+                    const auto tag =
+                        Service::NFC::LoadVirtualYc(file.absoluteFilePath().toStdString());
+                    const auto value = tag ? Service::NFC::GetVirtualYcAura(*tag) : std::nullopt;
+                    const QString state = !value ? tr("Unknown or incomplete") :
+                                          *value == 0 ? aura_label(0) :
+                                          tr("ID %1 — %2")
+                                              .arg(*value).arg(aura_label(*value));
+                    auto* item = new QListWidgetItem(
+                        tr("%1 — %2").arg(file.completeBaseName(), state), chips);
+                    item->setData(Qt::UserRole, file.absoluteFilePath());
+                    item->setData(Qt::UserRole + 1, tag.has_value());
+                    if (file.absoluteFilePath() == selected) {
+                        chips->setCurrentItem(item);
+                    }
+                }
+                if (!chips->currentItem() && chips->count() > 0) {
+                    chips->setCurrentRow(0);
+                }
+            }
+            update_controls();
+        };
+        const auto select_path = [chips](const QString& path) {
+            for (int i = 0; i < chips->count(); ++i) {
+                if (chips->item(i)->data(Qt::UserRole).toString() == path) {
+                    chips->setCurrentRow(i);
+                    return;
+                }
+            }
+        };
+        const auto valid_name = [](const QString& label) {
+            if (label.isEmpty() || label == QStringLiteral(".") || label == QStringLiteral("..") ||
+                label.endsWith(QChar(u'.')) || label.toUtf8().size() > 200) {
+                return false;
+            }
+            const QString forbidden = QStringLiteral("\\/:*?\"<>|");
+            for (const QChar ch : label) {
+                if (ch.unicode() < 0x20 || forbidden.contains(ch)) {
+                    return false;
+                }
+            }
+            const QString stem = label.section(QChar(u'.'), 0, 0).trimmed().toUpper();
+            static const QRegularExpression reserved(
+                QStringLiteral("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$"));
+            return !reserved.match(stem).hasMatch();
+        };
+        const auto available_path = [](const QString& path) {
+            const QFileInfo info(path);
+            return !info.exists() && !info.isSymLink();
+        };
+        const auto insert_path = [this](const QString& path) {
+            if (!emu_thread || !system.IsPoweredOn()) {
+                return false;
+            }
+            std::scoped_lock lock{system.Kernel().GetHLELock()};
+            auto nfc = system.ServiceManager().GetService<Service::NFC::Module::Interface>("nfc:u");
+            return nfc && nfc->GetInsertedVirtualYcPath().empty() &&
+                   nfc->InsertVirtualYc(path.toStdString());
+        };
+
+        connect(chips, &QListWidget::currentItemChanged, dialog, [update_controls] {
+            update_controls();
+        });
+        connect(refresh_button, &QPushButton::clicked, dialog, refresh);
+        connect(insert, &QPushButton::clicked, dialog,
+                [this, message, selected_path, insert_path, update_controls] {
+            const QString path = selected_path();
+            if (path.isEmpty()) {
+                return;
+            }
+            message->setText(insert_path(path)
+                                 ? tr("Chip inserted.")
+                                 : tr("Could not insert. Start a compatible game and eject any active tag."));
+            update_controls();
+        });
+        connect(remove, &QPushButton::clicked, dialog,
+                [this, message, active_path, update_controls, refresh] {
+            if (active_path().isEmpty() || !emu_thread || !system.IsPoweredOn()) {
+                update_controls();
+                return;
+            }
+            {
+                std::scoped_lock lock{system.Kernel().GetHLELock()};
+                auto nfc =
+                    system.ServiceManager().GetService<Service::NFC::Module::Interface>("nfc:u");
+                if (nfc && !nfc->GetInsertedVirtualYcPath().empty()) {
+                    nfc->RemoveVirtualYc();
+                }
+            }
+            message->setText(active_path().isEmpty() ? tr("Chip ejected.")
+                                                     : tr("Could not eject the chip in this NFC mode."));
+            refresh();
+        });
+        connect(create, &QPushButton::clicked, dialog,
+                [this, name, aura, raw_mode, raw_number, message, library, valid_name,
+                 available_path, refresh, select_path] {
+            if (!raw_mode->isChecked() && !aura->currentData().isValid()) {
+                message->setText(tr("Select a Yo-ki from the list."));
+                return;
+            }
+            const QString label = name->text().trimmed();
+            if (!valid_name(label)) {
+                message->setText(tr("Enter a valid chip name without file path characters."));
+                return;
+            }
+            const QString path = QDir(library).filePath(label + QStringLiteral(".ayc"));
+            if (!available_path(path)) {
+                message->setText(tr("A chip with that name already exists."));
+                return;
+            }
+            std::array<u8, 7> uid{4};
+            for (std::size_t i = 1; i < uid.size(); ++i) {
+                uid[i] = static_cast<u8>(QRandomGenerator::system()->generate());
+            }
+            const u16 number = static_cast<u16>(raw_mode->isChecked()
+                                                    ? raw_number->value()
+                                                    : aura->currentData().toUInt());
+            const auto tag = Service::NFC::MakeVirtualYcTag(number, uid);
+            if (!tag || !Service::NFC::SaveVirtualYc(path.toStdString(), *tag)) {
+                message->setText(tr("Could not save the chip."));
+                return;
+            }
+            refresh();
+            select_path(path);
+            message->setText(tr("Chip created. Insert it when the game is ready."));
+            name->clear();
+        });
+        connect(rename, &QPushButton::clicked, dialog,
+                [this, dialog, message, library, selected_path, active_path, valid_name,
+                 available_path, refresh, select_path] {
+            const QString old_path = selected_path();
+            if (old_path.isEmpty() || old_path == active_path()) {
+                return;
+            }
+            bool accepted = false;
+            const QString label = QInputDialog::getText(
+                dialog, tr("Rename chip"), tr("New name:"), QLineEdit::Normal,
+                QFileInfo(old_path).completeBaseName(), &accepted).trimmed();
+            if (!accepted) {
+                return;
+            }
+            if (!valid_name(label)) {
+                message->setText(tr("Enter a valid chip name without file path characters."));
+                return;
+            }
+            const QString new_path = QDir(library).filePath(label + QStringLiteral(".ayc"));
+            if (new_path == old_path) {
+                return;
+            }
+            // The emulation may have continued while the confirmation dialog was open.
+            if (old_path == active_path() || !available_path(new_path) ||
+                !QFile::rename(old_path, new_path)) {
+                message->setText(tr("Could not rename. Eject the chip and choose an unused name."));
+                return;
+            }
+            refresh();
+            select_path(new_path);
+            message->setText(tr("Chip renamed."));
+        });
+        connect(erase, &QPushButton::clicked, dialog,
+                [this, dialog, message, selected_path, active_path, refresh] {
+            const QString path = selected_path();
+            if (path.isEmpty() || path == active_path()) {
+                return;
+            }
+            if (QMessageBox::question(dialog, tr("Delete chip"),
+                                      tr("Permanently delete \"%1\"?")
+                                          .arg(QFileInfo(path).completeBaseName()),
+                                      QMessageBox::Yes | QMessageBox::No,
+                                      QMessageBox::No) != QMessageBox::Yes) {
+                return;
+            }
+            if (path == active_path() || !QFile::remove(path)) {
+                message->setText(tr("Could not delete the chip. Eject it first."));
+                return;
+            }
+            refresh();
+            message->setText(tr("Chip deleted."));
+        });
+
+        // Observe atomic replacements performed by guest WRITE, including consumption.
+        auto* watcher = new QFileSystemWatcher(dialog);
+        watcher->addPath(library);
+        auto* refresh_timer = new QTimer(dialog);
+        refresh_timer->setSingleShot(true);
+        refresh_timer->setInterval(200);
+        connect(watcher, &QFileSystemWatcher::directoryChanged, dialog,
+                [refresh_timer] { refresh_timer->start(); });
+        connect(refresh_timer, &QTimer::timeout, dialog, refresh);
+        // Keep insertion controls in sync across game start, pause, and shutdown.
+        auto* state_timer = new QTimer(dialog);
+        connect(state_timer, &QTimer::timeout, dialog, update_controls);
+        connect(catalog, qOverload<int>(&QComboBox::currentIndexChanged), dialog,
+                [populate_auras, search, refresh] {
+                    populate_auras(search->text());
+                    refresh();
+                });
+        const auto sync_catalog = [this, catalog] {
+            using Service::NFC::YcGameProfile;
+            const auto profile = emu_thread && system.IsPoweredOn()
+                                     ? Service::NFC::GetYcGameProfile(game_title_id)
+                                     : YcGameProfile::Unknown;
+            const bool known = profile != YcGameProfile::Unknown;
+            if (known) {
+                catalog->setCurrentIndex(Service::NFC::IsYw3Profile(profile) ? 1 : 0);
+            }
+            catalog->setEnabled(!known);
+        };
+        connect(state_timer, &QTimer::timeout, dialog, update_game_profile);
+        connect(state_timer, &QTimer::timeout, dialog, sync_catalog);
+        state_timer->start(500);
+
+        sync_catalog();
+        update_game_profile();
+        refresh();
+        dialog->show();
+    });
     connect_menu(ui->action_Open_Citra_Folder, &GMainWindow::OnOpenCitraFolder);
     connect_menu(ui->action_Open_NAND_Folder, &GMainWindow::OnOpenNANDFolder);
     connect_menu(ui->action_Open_SDMC_Folder, &GMainWindow::OnOpenSDMCFolder);
@@ -4597,27 +5016,217 @@ void GMainWindow::OnMoviePlaybackCompleted() {
 
 #ifdef ENABLE_QT_UPDATE_CHECKER
 void GMainWindow::OnEmulatorUpdateAvailable() {
-    QString version_string = update_future.result();
-    if (version_string.isEmpty())
-        return;
+    const QString version = update_future.result();
+    if (version.isEmpty()) return;
 
-    QMessageBox update_prompt(this);
-    update_prompt.setWindowTitle(tr("Update Available"));
-    update_prompt.setIcon(QMessageBox::Information);
-    update_prompt.addButton(QMessageBox::Yes);
-    update_prompt.addButton(QMessageBox::Ignore);
-    update_prompt.setText(tr("Update %1 for Azahar is available.\nWould you like to download it?")
-                              .arg(version_string));
-    update_prompt.exec();
-    if (update_prompt.button(QMessageBox::Yes) == update_prompt.clickedButton()) {
-        std::string update_page_url;
-        if (ShouldCheckForPrereleaseUpdates()) {
-            update_page_url = "https://github.com/azahar-emu/azahar/releases";
-        } else {
-            update_page_url = "https://azahar-emu.org/pages/download/";
-        }
-        QDesktopServices::openUrl(QUrl(QString::fromStdString(update_page_url)));
+    using UpdateChecker::InstallKind;
+    const QUrl release_page(QStringLiteral(
+        "https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases/tag/%1").arg(version));
+    InstallKind kind = InstallKind::Archive;
+    QString appimage;
+#ifdef _WIN32
+    // The installer writes uninst.exe; a portable installation must never be
+    // converted to an installed copy without the user's explicit choice.
+    const QFileInfo uninstaller(QCoreApplication::applicationDirPath() +
+                                QStringLiteral("/uninst.exe"));
+    if (uninstaller.isFile() && !uninstaller.isSymLink()) kind = InstallKind::WindowsInstaller;
+#elif defined(__linux__)
+    appimage = qEnvironmentVariable("APPIMAGE");
+    if (!appimage.isEmpty()) kind = InstallKind::AppImage;
+#endif
+
+    const QString user_directory = QString::fromStdString(
+        FileUtil::GetUserPath(FileUtil::UserPath::UserDir));
+    const auto archive_root = kind == InstallKind::Archive
+                                  ? UpdateChecker::ArchiveInstallRoot(
+                                        QCoreApplication::applicationFilePath(), user_directory)
+                                  : std::nullopt;
+
+    QMessageBox prompt(this);
+    prompt.setWindowTitle(tr("Update Available"));
+    prompt.setIcon(QMessageBox::Information);
+    prompt.setText(tr("Azahar update %1 is available.").arg(version));
+    const bool can_update = !emu_thread && !bundle_operation_running &&
+                            ui->action_Install_CIA->isEnabled();
+    auto* download = prompt.addButton(
+        kind == InstallKind::Archive && !archive_root ? tr("Download verified archive")
+                                    : tr("Download and update"), QMessageBox::AcceptRole);
+    download->setEnabled(can_update);
+    auto* page = prompt.addButton(tr("Release page"), QMessageBox::ActionRole);
+    prompt.addButton(QMessageBox::Cancel);
+    if (!can_update) {
+        prompt.setInformativeText(tr("Stop emulation and finish file operations before updating."));
+    } else if (kind == InstallKind::AppImage) {
+        prompt.setInformativeText(tr("The existing AppImage will be backed up and replaced. "
+                                     "Restart Azahar manually after the update."));
+    } else if (kind == InstallKind::WindowsInstaller) {
+        prompt.setInformativeText(tr("Azahar will close before the verified installer opens. "
+                                     "Confirm the existing installation directory in the installer."));
+    } else if (archive_root) {
+        prompt.setInformativeText(tr("Azahar will close, back up the existing program files, "
+                                     "install the verified archive, and restart. "
+                                     "Your user directory will not be replaced."));
+    } else {
+        prompt.setInformativeText(tr("The archive will be verified and saved. Extract and install "
+                                     "it manually; your current installation will not be changed."));
     }
+    prompt.exec();
+    if (prompt.clickedButton() == page) {
+        QDesktopServices::openUrl(release_page);
+        return;
+    }
+    if (prompt.clickedButton() != download || !can_update || emu_thread ||
+        bundle_operation_running || !ui->action_Install_CIA->isEnabled()) return;
+
+    // A private temporary directory prevents accidental replacement of an
+    // existing installer or archive. For a manual archive the user chooses
+    // the destination directory, but we still refuse existing files.
+    QTemporaryDir temporary;
+    QString directory;
+    if (kind == InstallKind::Archive && !archive_root) {
+        directory = QFileDialog::getExistingDirectory(
+            this, tr("Save verified update"), QStandardPaths::writableLocation(
+                QStandardPaths::DownloadLocation));
+    } else if (temporary.isValid()) {
+        directory = temporary.path();
+    }
+    if (directory.isEmpty()) return;
+
+    bundle_operation_running = true;
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    auto fraction = std::make_shared<std::atomic_int>(-1);
+    QProgressDialog progress(tr("Downloading and verifying update…"), tr("Cancel"), 0, 1000, this);
+    progress.setWindowModality(Qt::ApplicationModal);
+    progress.setMinimumDuration(0);
+    progress.setAutoClose(false);
+    progress.setAutoReset(false);
+    progress.setRange(0, 0);
+    connect(&progress, &QProgressDialog::canceled, &progress, [cancelled] {
+        cancelled->store(true);
+    });
+    QTimer timer;
+    connect(&timer, &QTimer::timeout, &progress, [&progress, fraction] {
+        const int value = fraction->load();
+        if (value >= 0 && !progress.wasCanceled()) {
+            progress.setRange(0, 1000);
+            progress.setValue(value);
+        }
+    });
+    QEventLoop loop;
+    QFutureWatcher<QString> watcher;
+    connect(&watcher, &QFutureWatcher<QString>::finished, &loop, &QEventLoop::quit);
+    auto future = QtConcurrent::run([version, directory, kind, cancelled, fraction]() -> QString {
+        try {
+            const auto asset = UpdateChecker::GetUpdateAsset(version, kind);
+            if (!asset || cancelled->load()) return {};
+            const QString destination = QDir(directory).filePath(asset->name);
+            const auto callback = [cancelled, fraction](qint64 written, qint64 total) {
+                if (total > 0) {
+                    fraction->store(static_cast<int>(1000.0 * written / total));
+                }
+                return !cancelled->load();
+            };
+            return UpdateChecker::DownloadUpdate(*asset, destination, callback)
+                       ? destination : QString{};
+        } catch (const std::exception& e) {
+            LOG_ERROR(Frontend, "Update download failed: {}", e.what());
+            return {};
+        }
+    });
+    watcher.setFuture(future);
+    timer.start(100);
+    progress.show();
+    if (!watcher.isFinished()) loop.exec();
+    if (!watcher.isFinished()) cancelled->store(true);
+    future.waitForFinished();
+    timer.stop();
+    progress.hide();
+    bundle_operation_running = false;
+    const QString downloaded = future.result();
+    if (downloaded.isEmpty() || cancelled->load()) {
+        if (!cancelled->load()) {
+            QMessageBox::warning(this, tr("Update"),
+                                 tr("No matching verified update could be downloaded. "
+                                    "Your current installation is unchanged. Use the release page."));
+        }
+        return;
+    }
+
+    if (kind == InstallKind::Archive && archive_root) {
+        if (emu_thread || bundle_operation_running ||
+            !ui->action_Install_CIA->isEnabled() ||
+            QMessageBox::question(this, tr("Update"),
+                tr("Close Azahar and install the verified update to:\n%1").arg(*archive_root),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        if (emu_thread || bundle_operation_running || !ui->action_Install_CIA->isEnabled()) return;
+        const auto current_root = UpdateChecker::ArchiveInstallRoot(
+            QCoreApplication::applicationFilePath(), user_directory);
+        if (current_root != archive_root) return;
+        const qint64 pid = QCoreApplication::applicationPid();
+        if (!close()) return;
+        temporary.setAutoRemove(false);
+        if (!UpdateChecker::StartArchiveUpdate(downloaded, *archive_root, user_directory, pid)) {
+            QMessageBox::warning(nullptr, tr("Update"),
+                tr("The update helper could not start. The verified ZIP is saved at:\n%1")
+                    .arg(downloaded));
+        }
+        return;
+    }
+    if (kind == InstallKind::Archive) {
+        QMessageBox::information(this, tr("Update"),
+            tr("Verified archive saved to:\n%1\nExtract it manually to update.").arg(downloaded));
+        QDesktopServices::openUrl(QUrl::fromLocalFile(directory));
+        return;
+    }
+    if (kind == InstallKind::AppImage) {
+        // Do not replace a binary while the user is playing or performing
+        // another file operation. The update is applied only after consent.
+        if (emu_thread || bundle_operation_running ||
+            QMessageBox::question(this, tr("Update"),
+                tr("Replace this AppImage now?\n%1").arg(appimage),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        bundle_operation_running = true;
+        QProgressDialog install_progress(tr("Replacing AppImage…"), tr("Cancel"), 0, 1000, this);
+        install_progress.setWindowModality(Qt::ApplicationModal);
+        install_progress.setAutoClose(false);
+        install_progress.setAutoReset(false);
+        install_progress.setMinimumDuration(0);
+        const bool success = UpdateChecker::InstallAppImage(downloaded, appimage,
+            [&install_progress](qint64 written, qint64 total) {
+                if (total > 0) install_progress.setValue(static_cast<int>(1000.0 * written / total));
+                return !install_progress.wasCanceled();
+            });
+        install_progress.hide();
+        bundle_operation_running = false;
+        if (success) {
+            QMessageBox::information(this, tr("Update"),
+                tr("AppImage updated. Close and reopen Azahar to use the new version. "
+                   "The previous AppImage is kept as a backup."));
+        } else {
+            QMessageBox::warning(this, tr("Update"),
+                tr("AppImage replacement failed. The original remains in place. "
+                   "Check file permissions and existing backups."));
+        }
+        return;
+    }
+#ifdef _WIN32
+    if (kind == InstallKind::WindowsInstaller) {
+        if (QMessageBox::question(this, tr("Update"),
+                tr("Close Azahar and open the verified installer?"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes ||
+            emu_thread || bundle_operation_running) return;
+        // Keep the installer alive after normal application shutdown.
+        if (!close()) return;
+        temporary.setAutoRemove(false);
+        const auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(
+            nullptr, L"open", reinterpret_cast<LPCWSTR>(downloaded.utf16()),
+            nullptr, nullptr, SW_SHOWNORMAL));
+        if (result <= 32) {
+            QMessageBox::warning(nullptr, tr("Update"),
+                tr("Could not launch the installer. Open it manually:\n%1").arg(downloaded));
+        }
+    }
+#endif
 }
 #endif
 
