@@ -7,6 +7,7 @@
 #include "common/assert.h"
 #include "common/hacks/hack_manager.h"
 #include "common/logging/log.h"
+#include "core/arm/arm_interface.h"
 #include "core/core.h"
 #include "core/hle/ipc.h"
 #include "core/hle/kernel/client_port.h"
@@ -14,6 +15,7 @@
 #include "core/hle/kernel/process.h"
 #include "core/hle/kernel/server_port.h"
 #include "core/hle/kernel/server_session.h"
+#include "core/hle/kernel/thread.h"
 #include "core/hle/service/ac/ac.h"
 #include "core/hle/service/act/act.h"
 #include "core/hle/service/am/am.h"
@@ -192,6 +194,26 @@ void ServiceFrameworkBase::HandleSyncRequest(Kernel::HLERequestContext& context)
                   info != nullptr ? info->name : "Unknown", request_header.raw,
                   request_header.normal_params_size.Value(),
                   request_header.translate_params_size.Value(), implemented);
+        const auto command = request_header.command_id.Value();
+        if (command == 0x0011 || command == 0x0020) {
+            // ServerSession dispatches synchronously on the guest's running CPU.
+            // Verify the current thread before sampling live registers.
+            auto& system = Core::System::GetInstance();
+            const auto thread = context.ClientThread();
+            const auto process = system.Kernel().GetCurrentProcess();
+            if (thread && process && process->codeset &&
+                system.Kernel().GetCurrentThreadManager().GetCurrentThread() == thread.get()) {
+                auto& cpu = system.GetRunningCore();
+                LOG_DEBUG(Service_NFC,
+                          "[NFC-GUEST] title=0x{:016X} pid={} thread={} cmd=0x{:04x} "
+                          "pc=0x{:08x} lr=0x{:08x} sp=0x{:08x}",
+                          process->codeset->program_id, process->process_id, thread->GetThreadId(),
+                          command, cpu.GetReg(15), cpu.GetReg(14), cpu.GetReg(13));
+            } else {
+                LOG_DEBUG(Service_NFC, "[NFC-GUEST] cmd=0x{:04x} live context unavailable",
+                          command);
+            }
+        }
     }
 
     if (!implemented) {
