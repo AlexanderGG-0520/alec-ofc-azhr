@@ -3,6 +3,9 @@
 // Refer to the license.txt file included.
 
 #include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <string_view>
 #include <vector>
 #include <boost/serialization/assume_abstract.hpp>
 #include <boost/serialization/shared_ptr.hpp>
@@ -315,6 +318,24 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer(u32_le* dst_cmdbuf,
                           dst_process.codeset->program_id, dst_process.process_id,
                           thread ? thread->GetThreadId() : 0, CommandID(),
                           buffer_info.buffer_id.Value(), target_address, data.size(), mapped);
+                // Opt-in diagnostic for the initial six-page raw read only.
+                // Read back from the same mapped guest process; never log UID or bytes.
+                const char* verify = std::getenv("AZAHAR_NFC_VERIFY_HEADER");
+                if (mapped && data.size() == 24 && verify &&
+                    std::string_view{verify} == "1") {
+                    std::array<u8, 24> received{};
+                    kernel.memory.ReadBlock(dst_process, target_address, received.data(),
+                                            received.size());
+                    constexpr std::array<u8, 12> expected{
+                        0xf5, 0x10, 0x12, 0x00, 0x42, 0x41,
+                        0x42, 0x4f, 0x00, 0x01, 0x00, 0x01};
+                    LOG_DEBUG(Service_NFC,
+                              "[NFC-YC-READBACK] title=0x{:016X} address=0x{:08X} "
+                              "bytes_equal={} header_match={}",
+                              dst_process.codeset->program_id, target_address,
+                              std::equal(data.begin(), data.end(), received.begin()),
+                              std::equal(expected.begin(), expected.end(), received.begin() + 12));
+                }
             }
 
             dst_cmdbuf[i++] = target_address;

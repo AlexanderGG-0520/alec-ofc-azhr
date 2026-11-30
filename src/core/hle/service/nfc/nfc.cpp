@@ -114,6 +114,13 @@ std::optional<u16> GetVirtualYcAura(const RawTagMemory& memory) {
 
 
 namespace {
+const char* RawImageSource(const RawTagImage& image) {
+    if (image.imported) {
+        return "file";
+    }
+    return image.virtual_path.empty() ? "fixture" : "virtual";
+}
+
 // Synthetic Type 2 tag identity for the opt-in raw NFC diagnostic fixture.
 // Not a YC chip dump or a claim about the real medal's format.
 constexpr UniqueSerialNumber diagnostic_raw_uid{0x04, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc};
@@ -464,12 +471,22 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
                     } else if (auto response = RawTagFastRead(image->memory, first, last,
                                                               output_size, authenticated)) {
                         const auto length = response->size();
+                        if (first == 0 && last == 5 && length == 24) {
+                            constexpr std::array<u8, 12> expected{
+                                0xf5, 0x10, 0x12, 0x00, 0x42, 0x41,
+                                0x42, 0x4f, 0x00, 0x01, 0x00, 0x01};
+                            LOG_DEBUG(Service_NFC,
+                                      "[NFC-YC-HEADER] source={} match={}",
+                                      RawImageSource(*image),
+                                      std::equal(expected.begin(), expected.end(),
+                                                 response->begin() + 12));
+                        }
                         IPC::RequestBuilder rb = rp.MakeBuilder(2, 2);
                         rb.Push(ResultSuccess);
                         rb.Push<u32>(static_cast<u32>(length));
                         rb.PushStaticBuffer(std::move(*response), 0);
                         LOG_DEBUG(Service_NFC, "[NFC-IPC] fast_read bytes={} source={}", length,
-                                  image->imported ? "file" : "fixture");
+                                  RawImageSource(*image));
                         return;
                     }
                 }
@@ -629,7 +646,7 @@ void Module::Interface::GetTagInfo2(Kernel::HLERequestContext& ctx) {
             tag_info.uuid = RawTagUid(image->memory);
             tag_info.protocol = TagProtocol::TypeA;
             LOG_DEBUG(Service_NFC, "[NFC-IPC] raw tag info2 uid_length=7 type=2 source={}",
-                      image->imported ? "file" : "fixture");
+                      RawImageSource(*image));
         }
         IPC::RequestBuilder rb = rp.MakeBuilder(25, 0);
         rb.Push(detected ? ResultSuccess : ResultInvalidOperation);
@@ -656,7 +673,7 @@ void Module::Interface::GetTagInfo(Kernel::HLERequestContext& ctx) {
         const TagInfo tag_info = detected ? MakeRawTagInfo(*image) : TagInfo{};
         if (detected) {
             LOG_DEBUG(Service_NFC, "[NFC-IPC] raw tag info uid_length=7 type=2 source={}",
-                      image->imported ? "file" : "fixture");
+                      RawImageSource(*image));
         }
         IPC::RequestBuilder rb = rp.MakeBuilder(12, 0);
         rb.Push(detected ? ResultSuccess : ResultInvalidOperation);
