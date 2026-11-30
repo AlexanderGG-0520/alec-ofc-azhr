@@ -176,16 +176,53 @@ void ServiceFrameworkBase::ReportUnimplementedFunction(u32* cmd_buf, const Funct
 }
 
 void ServiceFrameworkBase::HandleSyncRequest(Kernel::HLERequestContext& context) {
-    auto itr = handlers.find(context.CommandHeader().command_id.Value());
+    const auto request_header = context.CommandHeader();
+    auto itr = handlers.find(request_header.command_id.Value());
     const FunctionInfoBase* info = itr == handlers.end() ? nullptr : &itr->second;
-    if (info == nullptr || info->handler_callback == nullptr) {
+    const bool implemented = info != nullptr && info->handler_callback != nullptr;
+    const bool trace_nfc = service_name == "nfc:u" || service_name == "nfc:m";
+
+    // Use Debug rather than Trace so diagnostics also work in release builds.
+    // Do not log tag data, handles or buffer contents here.
+    if (trace_nfc) {
+        LOG_DEBUG(Service_NFC,
+                  "[NFC-IPC] request port={} cmd=0x{:04x} name={} header=0x{:08x} "
+                  "normal_words={} translate_words={} implemented={}",
+                  service_name, request_header.command_id.Value(),
+                  info != nullptr ? info->name : "Unknown", request_header.raw,
+                  request_header.normal_params_size.Value(),
+                  request_header.translate_params_size.Value(), implemented);
+    }
+
+    if (!implemented) {
         context.ReportUnimplemented();
+        // The generic fallback returns a synthetic success. Do not interpret it as a
+        // successful NFC transaction when investigating non-amiibo tags.
+        if (trace_nfc) {
+            LOG_DEBUG(Service_NFC, "[NFC-IPC] unimplemented port={} cmd=0x{:04x}",
+                      service_name, request_header.command_id.Value());
+        }
         return ReportUnimplementedFunction(context.CommandBuffer(), info);
     }
 
     LOG_TRACE(Service, "{}",
               MakeFunctionString(info->name, GetServiceName(), context.CommandBuffer()));
     handler_invoker(this, info->handler_callback, context);
+
+    if (trace_nfc) {
+        const auto response_header = context.CommandHeader();
+        if (response_header.normal_params_size.Value() > 0) {
+            LOG_DEBUG(Service_NFC,
+                      "[NFC-IPC] response port={} cmd=0x{:04x} header=0x{:08x} "
+                      "result=0x{:08x}",
+                      service_name, request_header.command_id.Value(), response_header.raw,
+                      context.CommandBuffer()[1]);
+        } else {
+            LOG_DEBUG(Service_NFC,
+                      "[NFC-IPC] response port={} cmd=0x{:04x} header=0x{:08x} no_result_word",
+                      service_name, request_header.command_id.Value(), response_header.raw);
+        }
+    }
 }
 
 std::string ServiceFrameworkBase::GetFunctionName(IPC::Header header) const {
