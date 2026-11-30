@@ -1,8 +1,8 @@
 # YC chip compatibility investigation (phase 1)
 
-This change adds diagnostics, not YC chip emulation. No medal, aura, or reward is
-generated; the NFC device state machine, command replies, save format, and amiibo
-validation remain unchanged.
+This change adds diagnostics and initial raw NFC (mode 3) lifecycle support,
+not YC chip emulation. No medal, aura, or reward is generated. Amiibo validation
+and save formats remain unchanged.
 
 ## Collecting a trace
 
@@ -54,3 +54,22 @@ capture to identify the actual YC chip format and protocol. Add a separate
 generic tag backend with validated file sizes, bounded page operations, explicit
 insertion/removal, and proper errors. Preserve amiibo validation and regression
 test both paths. Do not guess game-specific flags, NFC replies or aura IDs.
+
+## Phase 2: initial mode 3 lifecycle
+
+The YWB2 Magnum trace confirms Initialize(3), followed by GetActivateEvent and
+GetDeactivateEvent failures (0xC8A17600), Disconnect, Connect, an idle adapter
+status, GetConnectResult and Finalize(3). Mode 3 is documented as raw NFC mode
+([3dbrew Initialize](https://www.3dbrew.org/wiki/NFC:Initialize)).
+
+The branch now initializes and finalizes the existing NFC device for mode 3,
+returns its real event handles, and uses its adapter state for connect/disconnect
+and status. An already idle disconnect is accepted because YWB2 issues it before
+Connect. The raw path rejects amiibo file insertion. No raw tag scanning or raw
+command implementation has been added in this phase.
+
+Rebuild, repeat the same in-game test, and check that event replies succeed
+with handle descriptors and communication_state=2 after Connect. Record the next
+command (especially 0x001F or 0x0020 if present). Repeat cancel/reopen to check
+state cleanup. The exact real-hardware behavior and runtime results remain
+unverified; do not infer successful tag reads from synthetic stub responses.
