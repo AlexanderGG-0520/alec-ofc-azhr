@@ -252,10 +252,10 @@ Result NfcDevice::StartRawDetection(bool diagnostic_tag) {
     allowed_protocols = TagProtocol::All;
 
     if (diagnostic_tag) {
-        // A deliberate diagnostic fixture: metadata only, no tag contents or successful reads.
+        // A deliberate diagnostic fixture: synthetic identity and blank read-only memory.
         device_state = DeviceState::TagFound;
         tag_in_range_event->Signal();
-        LOG_WARNING(Service_NFC, "[NFC-IPC] diagnostic raw tag detected (metadata only)");
+        LOG_WARNING(Service_NFC, "[NFC-IPC] diagnostic raw tag detected (blank test memory)");
     }
     LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_scan_state={}", static_cast<u32>(device_state));
     return ResultSuccess;
