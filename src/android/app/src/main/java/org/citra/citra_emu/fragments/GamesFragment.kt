@@ -237,8 +237,6 @@ class GamesFragment : Fragment() {
         setInsets()
     }
 
-    private fun getMajorVersion(version: String): Int? = version.split('.')[0].toIntOrNull()
-
     private fun isPrereleaseBuild(): Boolean {
         val version = BuildConfig.GIT_VERSION
         return (
@@ -259,31 +257,21 @@ class GamesFragment : Fragment() {
             BooleanSetting.CHECK_FOR_UPDATES.boolean &&
             !homeViewModel.updatePromptShown
         ) {
-            Thread({
+            viewLifecycleOwner.lifecycleScope.launch {
                 val checkForPrereleaseUpdates =
                     isPrereleaseBuild() || (IntSetting.UPDATE_CHECK_CHANNEL.int == 1)
-                val latestReleaseTag = UpdateChecker.getLatestRelease(checkForPrereleaseUpdates)
-
-                if (!latestReleaseTag.isNullOrEmpty() &&
-                    latestReleaseTag != BuildConfig.GIT_VERSION
-                ) {
-                    val latestMajorVersion = getMajorVersion(latestReleaseTag)
-                    val currentMajorVersion = getMajorVersion(BuildConfig.GIT_VERSION)
-                    if (latestMajorVersion != null &&
-                        currentMajorVersion != null &&
-                        currentMajorVersion <= latestMajorVersion
-                    ) {
-                        UpdateAvailableNotificationFragment.newInstance(
-                            latestReleaseTag,
-                            checkForPrereleaseUpdates
-                        )
-                            .show(
-                                requireActivity().supportFragmentManager,
-                                UpdateAvailableNotificationFragment.TAG
-                            )
-                    }
+                val latestReleaseTag = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    UpdateChecker.getLatestRelease(checkForPrereleaseUpdates)
                 }
-            }).start()
+                if (latestReleaseTag != null && isAdded &&
+                    !parentFragmentManager.isStateSaved
+                ) {
+                    UpdateAvailableNotificationFragment.newInstance(
+                        latestReleaseTag,
+                        checkForPrereleaseUpdates
+                    ).show(parentFragmentManager, UpdateAvailableNotificationFragment.TAG)
+                }
+            }
             homeViewModel.updatePromptShown = true
         }
     }

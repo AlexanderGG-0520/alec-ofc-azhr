@@ -9,8 +9,10 @@ import java.net.URL
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import org.citra.citra_emu.BuildConfig
 import org.citra.citra_emu.utils.Log
 
 object UpdateChecker {
@@ -44,71 +46,52 @@ object UpdateChecker {
         }
     }
 
-    private fun String.stripQuotes(): String? {
-        if (this.first() != '"' || this.last() != '"') {
-            return null
+    private val versionPattern = Regex("^yw-v([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
+
+    private fun version(tag: String): List<Int>? {
+        val match = versionPattern.matchEntire(tag) ?: return null
+        return match.groupValues.drop(1).map { it.toIntOrNull() ?: return null }
+    }
+
+    private fun newer(left: List<Int>, right: List<Int>): Boolean {
+        for (i in 0..2) {
+            if (left[i] != right[i]) return left[i] > right[i]
         }
-        return this.drop(1).dropLast(1)
+        return false
     }
 
     fun getLatestRelease(includePrereleases: Boolean): String? {
-        val updateCheckUrl = "https://api.github.com"
-        var updateCheckPath = "/repos/azahar-emu/azahar"
-        if (includePrereleases) { // This can return either a prerelease or a stable release,
-            // whichever is more recent.
-            val updateCheckTagsPath = "$updateCheckPath/tags"
-            val updateCheckReleasesPath = "$updateCheckPath/releases"
-
-            val tagsResponse = getResponse(updateCheckUrl + updateCheckTagsPath)
-            val releasesResponse = getResponse(updateCheckUrl + updateCheckReleasesPath)
-
-            if (tagsResponse.isNullOrEmpty() || releasesResponse.isNullOrEmpty()) {
-                return null
+        val current = version(BuildConfig.GIT_VERSION) ?: return null
+        val response = getResponse(
+            "https://api.github.com/repos/AlexanderGG-0520/alec-ofc-azhr/releases?per_page=100"
+        ) ?: return null
+        return try {
+            val releases = Json.decodeFromString<JsonArray>(response).map { it.jsonObject }
+            fun published(release: kotlinx.serialization.json.JsonObject) =
+                release["draft"]?.jsonPrimitive?.booleanOrNull == false
+            fun prerelease(release: kotlinx.serialization.json.JsonObject) =
+                release["prerelease"]?.jsonPrimitive?.booleanOrNull == true
+            fun tag(release: kotlinx.serialization.json.JsonObject) =
+                release["tag_name"]?.jsonPrimitive?.content.orEmpty()
+            val allowPrereleases = includePrereleases || releases.any {
+                published(it) && tag(it) == BuildConfig.GIT_VERSION && prerelease(it)
             }
-
-            var latestTag: String?
-            try {
-                latestTag = Json.decodeFromString<JsonArray>(
-                    tagsResponse
-                )[0].jsonObject["name"].toString().stripQuotes()
-            } catch (e: Exception) {
-                Log.error("[UpdateChecker] JSON decode failed: $e")
-                return null
+            var best = current
+            var selected: String? = null
+            for (release in releases) {
+                if (!published(release) || (!allowPrereleases && prerelease(release))) continue
+                if ((release["assets"] as? JsonArray).isNullOrEmpty()) continue
+                val candidate = tag(release)
+                val value = version(candidate) ?: continue
+                if (newer(value, best)) {
+                    best = value
+                    selected = candidate
+                }
             }
-            if (latestTag.isNullOrEmpty()) {
-                Log.error("[UpdateChecker] Failed to strip quotes from tag or tag was blank")
-                return null
-            }
-            val latestTagHasRelease = releasesResponse.contains("\"$latestTag\"")
-            // If there is a newer tag, but that tag has no associated release, don't prompt the
-            // user to update.
-            if (!latestTagHasRelease) {
-                return null
-            }
-
-            return latestTag
-        } else { // Stable releases only
-            updateCheckPath += "/releases/latest"
-            val response = getResponse(updateCheckUrl + updateCheckPath)
-
-            if (response.isNullOrEmpty()) {
-                return null
-            }
-
-            var latestTag: String?
-            try {
-                latestTag = Json.decodeFromString<JsonElement>(
-                    response
-                ).jsonObject["tag_name"].toString().stripQuotes()
-            } catch (e: Exception) {
-                Log.error("[UpdateChecker] JSON decode failed: $e")
-                return null
-            }
-            if (latestTag.isNullOrEmpty()) {
-                Log.error("[UpdateChecker] Failed to strip quotes from tag or tag was blank")
-                return null
-            }
-            return latestTag
+            selected
+        } catch (e: Exception) {
+            Log.error("[UpdateChecker] Invalid YW release metadata: $e")
+            null
         }
     }
 }

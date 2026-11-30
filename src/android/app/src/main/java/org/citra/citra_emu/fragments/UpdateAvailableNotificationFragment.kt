@@ -37,11 +37,8 @@ class UpdateAvailableNotificationFragment(
             .setTitle(R.string.update_available)
             .setMessage(updateNotificationDescription)
             .setPositiveButton(android.R.string.ok) { _: DialogInterface, _: Int ->
-                val updateLink: String = if (checkForPrereleaseUpdates) {
-                    getString(R.string.prerelease_channel_update_link)
-                } else {
-                    getString(R.string.prerelease_channel_update_link)
-                }
+                val updateLink =
+                    "https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases/tag/$newVersion"
                 val intent = Intent(
                     Intent.ACTION_VIEW,
                     Uri.parse(updateLink)

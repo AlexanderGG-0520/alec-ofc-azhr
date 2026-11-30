@@ -259,14 +259,6 @@ static bool ShouldCheckForPrereleaseUpdates() {
     return (IsPrereleaseBuild() || using_prerelease_channel);
 }
 
-static int GetMajorVersion(const std::string& version) {
-    size_t dot = version.find('.');
-    try {
-        return std::stoi(version.substr(0, dot));
-    } catch (...) {
-        return 0;
-    }
-}
 #endif
 
 GMainWindow::GMainWindow(Core::System& system_)
@@ -524,14 +516,7 @@ GMainWindow::GMainWindow(Core::System& system_)
             const std::optional<std::string> latest_release_tag =
                 UpdateChecker::GetLatestRelease(ShouldCheckForPrereleaseUpdates());
 
-            if (latest_release_tag && latest_release_tag.value() != Common::g_build_fullname) {
-                const int latest_major_version = GetMajorVersion(latest_release_tag.value());
-                const int current_major_version = GetMajorVersion(Common::g_build_fullname);
-                if (current_major_version <= latest_major_version) {
-                    return QString::fromStdString(latest_release_tag.value());
-                }
-            }
-            return QString{};
+            return latest_release_tag ? QString::fromStdString(*latest_release_tag) : QString{};
         });
         QObject::connect(&update_watcher, &QFutureWatcher<QString>::finished, this,
                          &GMainWindow::OnEmulatorUpdateAvailable);
@@ -5041,13 +5026,8 @@ void GMainWindow::OnEmulatorUpdateAvailable() {
                               .arg(version_string));
     update_prompt.exec();
     if (update_prompt.button(QMessageBox::Yes) == update_prompt.clickedButton()) {
-        std::string update_page_url;
-        if (ShouldCheckForPrereleaseUpdates()) {
-            update_page_url = "https://github.com/azahar-emu/azahar/releases";
-        } else {
-            update_page_url = "https://azahar-emu.org/pages/download/";
-        }
-        QDesktopServices::openUrl(QUrl(QString::fromStdString(update_page_url)));
+        QDesktopServices::openUrl(QUrl(QStringLiteral(
+            "https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases/tag/%1").arg(version_string)));
     }
 }
 #endif
