@@ -9,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cryptopp/sha.h>
 #include "core/hle/service/nfc/raw_tag.h"
+#include "core/hle/service/nfc/yc_aura_catalog.h"
 #include "core/hle/service/nfc/yw3_crypto.h"
 
 TEST_CASE("Raw NFC diagnostic profiles and FAST_READ", "[core][nfc][raw]") {
@@ -249,6 +250,37 @@ TEST_CASE("Synthetic YC aura values round trip with distinct UIDs", "[core][nfc]
         CHECK((plain[0x1c] << 8 | plain[0x1d]) == aura);
         CHECK((plain[0x2c] << 8 | plain[0x2d]) == aura);
     }
+}
+
+TEST_CASE("YWB2 Yo-ki catalog preserves master numbering", "[core][nfc][raw]") {
+    using namespace Service::NFC;
+    CHECK(Ywb2AuraName(0).empty());
+    CHECK(Ywb2AuraName(98).empty());
+    CHECK(Ywb2AuraName(65535).empty());
+    CHECK(Ywb2AuraName(1) == u8"しゃくねつ");
+    CHECK(Ywb2AuraName(19) == u8"ひかり");
+    CHECK(Ywb2AuraName(11) == u8"えんま");
+    CHECK(Ywb2AuraName(50) == u8"神えんま");
+    CHECK(Ywb2AuraName(67) == u8"ぼうけん");
+    CHECK(Ywb2AuraName(82) == u8"てんくう");
+    CHECK(Ywb2AuraName(84) == u8"だいち");
+    CHECK(Ywb2AuraName(97) == u8"ふういん");
+    CHECK(Ywb2AuraName(24) == u8"極・ゴッド");
+    CHECK(Ywb2AuraName(58) == u8"だいひほう");
+    CHECK(Ywb2AuraName(65) == u8"ミステリー");
+    CHECK(Ywb2AuraName(72) == u8"シャドウ");
+    unsigned verified = 0;
+    unsigned outside_public_list = 0;
+    for (u16 id = 1; id <= ywb2_aura_names.size(); ++id) {
+        CHECK_FALSE(Ywb2AuraName(id).empty());
+        verified += IsYwb2AuraUnlockVerified(id);
+        outside_public_list += IsYwb2AuraOutsidePublicList(id);
+        for (u16 other = 1; other < id; ++other) {
+            CHECK(Ywb2AuraName(id) != Ywb2AuraName(other));
+        }
+    }
+    CHECK(verified == 3);
+    CHECK(outside_public_list == 4);
 }
 
 TEST_CASE("Virtual YC generation preserves the verified diagnostic profiles", "[core][nfc][raw]") {

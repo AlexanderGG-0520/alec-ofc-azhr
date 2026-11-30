@@ -118,6 +118,7 @@
 #include "core/hle/service/am/bundle_cia_handler.h"
 #include "core/hle/service/fs/archive.h"
 #include "core/hle/service/nfc/nfc.h"
+#include "core/hle/service/nfc/yc_aura_catalog.h"
 #include "core/loader/loader.h"
 #include "core/movie.h"
 #include "core/savestate.h"
@@ -1176,18 +1177,22 @@ void GMainWindow::ConnectMenuEvents() {
         layout->addWidget(description);
 
         const auto aura_label = [this](u16 value) {
-            switch (value) {
-            case 0:
+            if (value == 0) {
                 return tr("Consumed / empty");
-            case 67:
-                return tr("Adventure / ぼうけん");
-            case 82:
-                return tr("Sky / てんくう");
-            case 84:
-                return tr("Earth / だいち");
-            default:
-                return tr("Yo-ki %1 (unverified)").arg(value);
             }
+            const auto name = Service::NFC::Ywb2AuraName(value);
+            if (name.empty()) {
+                return tr("Unknown Yo-ki %1").arg(value);
+            }
+            const QString japanese = QString::fromUtf8(reinterpret_cast<const char*>(name.data()),
+                                                        static_cast<int>(name.size()));
+            if (Service::NFC::IsYwb2AuraUnlockVerified(value)) {
+                return tr("%1 (verified in YWB2)").arg(japanese);
+            }
+            if (Service::NFC::IsYwb2AuraOutsidePublicList(value)) {
+                return tr("%1 (unlock eligibility unknown)").arg(japanese);
+            }
+            return tr("%1 (unverified)").arg(japanese);
         };
 
         auto* library_group = new QGroupBox(tr("Saved chips"), dialog);
@@ -1215,14 +1220,33 @@ void GMainWindow::ConnectMenuEvents() {
         auto* name = new QLineEdit(create_group);
         name->setPlaceholderText(tr("Name for the new chip"));
         auto* aura = new QComboBox(create_group);
-        // Only actual entries may be selected; free-form text must not silently select a different ID.
-        for (int i = 1; i <= 97; ++i) {
-            aura->addItem(QStringLiteral("%1 — %2").arg(i).arg(aura_label(i)), i);
-        }
-        aura->setCurrentIndex(81);
-        form->addRow(tr("Chip name"), name);
-        form->addRow(tr("Yo-ki"), aura);
+        auto* search = new QLineEdit(create_group);
+        search->setPlaceholderText(tr("Search by Yo-ki name or number"));
+        // Keep the combo box non-editable so only catalog IDs can be generated.
         auto* create = new QPushButton(tr("Create chip"), create_group);
+        const auto populate_auras = [aura, aura_label, create](const QString& query) {
+            const QVariant previous = aura->currentData();
+            const QString filter = query.trimmed();
+            const QSignalBlocker blocker(aura);
+            aura->clear();
+            for (int i = 1; i <= static_cast<int>(Service::NFC::ywb2_aura_names.size()); ++i) {
+                const QString label = aura_label(static_cast<u16>(i));
+                if (filter.isEmpty() || label.contains(filter, Qt::CaseInsensitive) ||
+                    QString::number(i).contains(filter)) {
+                    aura->addItem(QStringLiteral("%1 — %2").arg(i).arg(label), i);
+                }
+            }
+            const int restored = previous.isValid() ? aura->findData(previous) : aura->findData(82);
+            if (restored >= 0) {
+                aura->setCurrentIndex(restored);
+            }
+            create->setEnabled(aura->count() != 0);
+        };
+        populate_auras(QString{});
+        connect(search, &QLineEdit::textChanged, dialog, populate_auras);
+        form->addRow(tr("Chip name"), name);
+        form->addRow(tr("Search"), search);
+        form->addRow(tr("Yo-ki (YWB2 catalog)"), aura);
         form->addRow(create);
         layout->addWidget(create_group);
 
@@ -1361,6 +1385,10 @@ void GMainWindow::ConnectMenuEvents() {
         });
         connect(create, &QPushButton::clicked, dialog,
                 [this, name, aura, message, library, valid_name, available_path, refresh, select_path] {
+            if (!aura->currentData().isValid()) {
+                message->setText(tr("Select a Yo-ki from the list."));
+                return;
+            }
             const QString label = name->text().trimmed();
             if (!valid_name(label)) {
                 message->setText(tr("Enter a valid chip name without file path characters."));
