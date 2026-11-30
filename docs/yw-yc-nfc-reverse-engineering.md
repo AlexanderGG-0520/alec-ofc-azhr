@@ -346,3 +346,25 @@ update の `seq/menu/AuraReleaseMenu_003.08.xq`（XQ32）を所有データか�
 - [clockwork](https://github.com/watchmakerers/clockwork) コミット `422e07e4e86895edb8a7f9af00c1cb95d28326ee` は MIT。所有する更新版コードを一時領域で実際に読み込み、`recomp disasm` で `0x53e268..`、`recomp fn` で `0x787954` を確認し、`recomp emit` で37832関数・118ファイルのCを生成できた。生成物はゲームコード由来であり公開リポジトリに含めない。生成Cはレジスター操作を中心とするため型付き逆コンパイルではない。`runtime/src/hle/offline.cpp` の NFC は利用不可として扱う実装で、完成した YC チップ対応は提供しない。公開 [Issue #8](https://github.com/watchmakerers/clockwork/issues/8) は YWB2 起動上の問題も報告している。
 - [yo-docs](https://github.com/YKW-Modding/yo-docs) コミット `27e9cce7caedc838c2127d40d128c9b5a89b4261` は t2b / XPCK と XtractQuery 等への資料を提供する。リポジトリの LICENSE は just-the-docs の MIT 表示であり、個々の資料の再配布条件を一般化しない。[Yo-kai_Editor_B2](https://github.com/YureiResearchInstitute/Yo-kai_Editor_B2) コミット `990809487492a95dec388ee04d2eab80e190c88d` は MIT。`hackslash_baura.xml` は B 妖気の定義であり、今回の T 妖気マスタや NFC メダルを直接記述するものではない。関連 issue / PR と直近の履歴も確認し、上記の確定事項を超える NFC フィールド定義は見つけていない。
 - 中国語・韓国語の公開検索も行ったが、今回のバイト配置または ID 対応を独立して裏付ける技術資料は確認できなかった。メダル種別の36進数範囲表の初期化元・実データ、チャージ履歴ビットの意味、および実メダルでの動的検証は未解決のまま。
+
+## Phase 17: 公開メダル資料と YW3 設定
+
+### 印刷番号と内部識別値
+
+[Mt. Wildwood のメダルデータベース](https://www.mtwildwood.net/medals/) の [トレジャー01](https://mail.mtwildwood.net/ja/medals/sets/treasure-01) および [Ｔジバニャンの個別ページ](https://mail.mtwildwood.net/ja/medals/medal/treasure-01-jibanyan-t) は、同メダルをトレジャー01のブロンズ T メダル、印刷番号を `B5065` と記載している。同ページには、この印刷番号に対応する YC チップ内部の36進数値は記載されていない。印刷番号の桁を使って値を生成したり、YW4 アーク向けの番号変換を適用したりしていない。
+
+[flipper-youkai-medal の固定コミット](https://github.com/mar1mo-41414/flipper-youkai-medal/tree/c86c4a2a5b7d988b79c9b31abaff63f2a6db72a1) の公開テストも再確認した。YW4 には実行結果と照合したアーク用ベクトルがあるが、YW3 のケースは PWD 導出の合成テストであり、実物の YW3 メダルの平文・識別値を提供していない。今回、許諾された YW3/YWB2 実メダルサンプル、または印刷番号から識別値への検証済み変換規則は確認できなかった。
+
+### 所有 YW3 スキヤキのテーブル
+
+所有する YW3 スキヤキ（`00040000001AF400`）の base と update を読み取り専用で調査した。両方の `yw_a.fa` に `data/res/summon/dream_medal_load_0.05.07.cfg.bin` が存在し、[t2b の構造](https://github.com/YKW-Modding/yo-docs/blob/27e9cce7caedc838c2127d40d128c9b5a89b4261/modding-resources/file-formats/t2b.md)を用いて抽出・解析できた。base は `MEDAL_LOAD_VALID` 129件、`MEDAL_LOAD_CFG` 116件、対応する `MEDAL_LOAD_CFG_REF_VALID` 116件。update はそれぞれ202件、187件、187件。update の `MEDAL_LOAD_CFG` は各2値で、第一値は32ビット値、第二値は0または1、各設定の次に条件参照の2値が続く。`MEDAL_LOAD_VALID` は各3値で、最後の値は条件式とみられる文字列である。
+
+これらの値が YWB2 `0x787954` の `0x30` バイト要素の下限・上限を直接表すこと、または上記印刷番号や特定の3文字へ対応することは確認できていない。YW3 にこのファイルが存在することは、Phase 15 で YWB2 のアーカイブ索引には見つからなかったという観測とも区別する。抽出したゲームファイルは一時領域に置き、リポジトリには追加していない。
+
+### 既存のエラー表示の経路
+
+YWB2 更新版 `AuraReleaseMenu_003.08.xq` の展開結果では、`NFC_Start` が操作55または56の失敗を受けてエラー番号11を設定する。`NFC_ErrorWin(11)` のテキストキー `0xd106c4da` は、更新版 `data/res/text/capsule_text_ja.cfg.bin` の利用者報告と一致する「対応していないデータ」の表示を指す。操作56の ARM 経路 `0x53dfc4..0x53e020` は PACK、先頭チェックサム、平文 `+4..+6` の36進数変換結果を順に検査する。よってこの画面は複数の失敗から到達可能であり、画面の表示だけでは特定のメダル ID 不一致を証明しない。Phase 13 のゼロ平文は3チェックサム成功が実測されているが、その後の36進数分岐は直接観測していない。
+
+### 検証状況
+
+有効な YW3/YWB2 メダル識別情報をまだ得ていないため、仮想メダルの識別値を根拠なく設定していない。妖気番号67・82・84を使うゲーム画面、解放後のコマンド、書き戻しも今回の動的実測は未実施。既存の読み取り・暗号・GDB テストは成功し、通常テスト249件中244件成功、5件スキップ（音声ファームウェア不足）、358414 assertion 成功。ゲーム命令・セーブデータ・既存 NFC 実装は変更していない。
