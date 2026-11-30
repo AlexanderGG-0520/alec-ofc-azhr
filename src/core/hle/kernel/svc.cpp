@@ -795,18 +795,6 @@ Result SVC::SendSyncRequest(Handle handle) {
         }
     }
     const VAddr command_address = thread->GetCommandBufferAddress();
-    if (process && process->codeset && (port_name == "nfc:u" || port_name == "nfc:m")) {
-        const IPC::Header header{memory.Read32(*process, command_address)};
-        const auto command = header.command_id.Value();
-        // Capture guest call sites for offline analysis, without dumping memory or tag data.
-        if (command == 0x0011 || command == 0x0020) {
-            LOG_DEBUG(Service_NFC,
-                      "[NFC-GUEST] title=0x{:016X} pid={} thread={} cmd=0x{:04x} "
-                      "pc=0x{:08x} lr=0x{:08x} sp=0x{:08x}",
-                      process->codeset->program_id, process->process_id, thread->GetThreadId(),
-                      command, GetReg(15), GetReg(14), GetReg(13));
-        }
-    }
     bool notify_socket_detach = false;
     const bool level256_network_trace =
         process && plugin_loader && plugin_loader->ShouldTraceLevel256NetworkIPC(*process);
