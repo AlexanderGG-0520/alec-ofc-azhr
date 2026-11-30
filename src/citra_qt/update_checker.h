@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <optional>
+#include <QByteArray>
 #include <QString>
 #include <QUrl>
 #include <string>

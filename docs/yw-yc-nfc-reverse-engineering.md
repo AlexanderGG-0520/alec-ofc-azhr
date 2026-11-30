@@ -469,3 +469,8 @@ Android のゲーム内 amiibo メニューに独立した仮想YC管理画面�
 ## Phase 26: フォークの更新通知とアプリ内更新
 
 利用者の追加要件: Arch Linux の pacman 管理版を除く配布バイナリは、フォークの更新通知およびアプリ内から更新可能にする。既存の公式版リリース検索を HTTPS の AlexanderGG-0520/alec-ofc-azhr/releases に変更し、公開済みかつ成果物のある厳密な yw-vX.Y.Z のみ対象とする。3要素比較で同版・旧版・不明な開発ビルドへの通知を避け、既存のprerelease選択を尊重する（現在の版自体が公開prereleaseの場合も通知する）。Qt配布ビルドとreleaseブランチdry-runで通知を有効化し、Arch PKGBUILDでは無効化する。Android dry-runのversionName/versionCodeは予定タグを使用する。現時点で通知の先はフォークのリリースページであり、直接ダウンロード・ハッシュ検証・プラットフォーム別インストール・再起動は未実装。公開済み全5タイトル互換性の検証は保留のまま。ビルドと実際のHTTP/TLS・端末検証は未実施。
+
+
+### Phase 26.1–26.2: Android / Qt の検証付き更新
+
+Android vanilla は公開リリースの一意な vanilla APK を取得し、HTTPS リダイレクト先・サイズ・GitHub SHA-256 digest・パッケージ ID・versionCode・既存署名との一致を検証する。OS のインストール許可・標準インストーラーを使用し、Google Play flavor は自己更新しない。Qt は Qt Network の TLS 検証を利用し、同じリポジトリの公開リリースからビルド時 TARGET に一致するファイルを一意に選択し、サイズと SHA-256 を検証する。digest が欠損したファイルや名前が曖昧なファイルは更新しない。Windows インストーラー版は正常終了後に OS で検証済みインストーラーを開き、利用者が既存のインストール先を確認する。Linux AppImage は元・新ファイルの形式を確認し、一意な旧版バックアップを残して QSaveFile で原子的に置換する。再起動は手動。Portable ZIP と macOS universal ZIP は検証済みファイルの保存までで、自動展開・置換は未実装。Arch はビルド時に通知機能を無効化する。公開済み配布ファイル名・digest・Qt TLS backend の実配布状況、OS別ビルド、失敗・キャンセル時の実動作は未確認。バージョン比較の Catch2 回帰テストを追加した。

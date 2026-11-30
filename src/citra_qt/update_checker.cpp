@@ -19,10 +19,11 @@
 #include <QSaveFile>
 #include <QTimer>
 #include <QRegularExpression>
-#include <QSysInfo>
+#include <QUuid>
 #include <json.hpp>
 #include "common/logging/log.h"
 #include "common/scm_rev.h"
+#include "common/yw_update_version.h"
 #include "update_checker.h"
 
 namespace {
@@ -107,26 +108,8 @@ std::optional<std::string> GetResponse(std::string url, std::string path) {
 }
 } // namespace
 
-namespace {
-using Version = std::array<unsigned, 3>;
+using Common::YwUpdate::ParseYwVersion;
 
-std::optional<Version> ParseYwVersion(std::string_view tag) {
-    if (!tag.starts_with("yw-v")) return {};
-    tag.remove_prefix(4);
-    Version version{};
-    for (std::size_t i = 0; i < version.size(); ++i) {
-        const auto dot = tag.find('.');
-        if ((i < 2 && dot == std::string_view::npos) ||
-            (i == 2 && dot != std::string_view::npos)) return {};
-        const auto part = tag.substr(0, dot);
-        if (part.empty()) return {};
-        const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), version[i]);
-        if (error != std::errc{} || end != part.data() + part.size()) return {};
-        if (i < 2) tag.remove_prefix(dot + 1);
-    }
-    return version;
-}
-} // namespace
 
 std::optional<std::string> UpdateChecker::GetLatestRelease(bool include_prereleases) {
     const auto current = ParseYwVersion(Common::g_build_fullname);
@@ -260,14 +243,19 @@ bool UpdateChecker::InstallAppImage(const QString& verified_file, const QString&
     const QFileInfo old(appimage);
     if (!old.isFile() || old.isSymLink() || old.canonicalFilePath() != old.absoluteFilePath() ||
         !old.isExecutable() || !old.isWritable()) return false;
+    const auto is_appimage = [](QFile& file) {
+        const auto magic = file.peek(12);
+        return magic.size() == 12 && magic.left(4) == QByteArray("\x7f" "ELF", 4) &&
+               magic.mid(8, 3) == QByteArray("AI\x02", 3);
+    };
+    QFile original(appimage);
+    if (!original.open(QIODevice::ReadOnly) || !is_appimage(original)) return false;
+    original.close();
     QFile input(verified_file);
-    if (!input.open(QIODevice::ReadOnly) || input.size() <= 0) return false;
-    const auto magic = input.peek(12);
-    if (magic.size() != 12 || magic.left(4) != QByteArray("\x7f" "ELF", 4) ||
-        magic.mid(8, 3) != QByteArray("AI\x02", 3)) return false;
-    const QString backup = appimage + QStringLiteral(".previous");
-    if (QFileInfo::exists(backup) || QFileInfo(backup).isSymLink() ||
-        !QFile::copy(appimage, backup)) return false;
+    if (!input.open(QIODevice::ReadOnly) || !is_appimage(input)) return false;
+    const QString backup = appimage + QStringLiteral(".previous-") +
+                           QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (!QFile::copy(appimage, backup)) return false;
     QSaveFile output(appimage);
     output.setDirectWriteFallback(false);
     if (!output.open(QIODevice::WriteOnly) || !output.setPermissions(old.permissions())) {
