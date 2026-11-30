@@ -4,8 +4,10 @@
 
 #include <array>
 #include <cstdlib>
+#include <optional>
 #include <string_view>
 #include "common/archives.h"
+#include "common/file_util.h"
 #include "core/core.h"
 #include "core/hle/ipc_helpers.h"
 #include "core/hle/kernel/event.h"
@@ -47,12 +49,56 @@ constexpr auto diagnostic_raw_memory = [] {
     return data;
 }();
 
-TagInfo MakeDiagnosticRawTagInfo() {
+using RawTagMemory = std::array<u8, raw_page_size * raw_page_count>;
+
+struct RawTagImage {
+    RawTagMemory memory{};
+    bool imported{};
+};
+
+UniqueSerialNumber RawTagUid(const RawTagMemory& memory) {
+    return {memory[0], memory[1], memory[2], memory[4], memory[5], memory[6], memory[7]};
+}
+
+// Select an immutable, process-local image on first use. A configured but invalid
+// file must not silently fall back to a synthetic tag. Restart to change images.
+const std::optional<RawTagImage>& GetRawTagImage() {
+    static const auto image = []() -> std::optional<RawTagImage> {
+        const char* path = std::getenv("AZAHAR_NFC_RAW_TAG_FILE");
+        if (path != nullptr && *path != '\0') {
+            RawTagImage imported{};
+            FileUtil::IOFile file(path, "rb");
+            if (!file.IsOpen() || file.GetSize() != imported.memory.size() ||
+                file.ReadBytes(imported.memory.data(), imported.memory.size()) !=
+                    imported.memory.size()) {
+                LOG_ERROR(Service_NFC, "[NFC-IPC] raw tag image must be exactly 180 readable bytes");
+                return std::nullopt;
+            }
+            const auto& data = imported.memory;
+            if (data[3] != (0x88 ^ data[0] ^ data[1] ^ data[2]) ||
+                data[8] != (data[4] ^ data[5] ^ data[6] ^ data[7])) {
+                LOG_ERROR(Service_NFC, "[NFC-IPC] raw tag image UID check bytes do not match");
+                return std::nullopt;
+            }
+            imported.imported = true;
+            LOG_INFO(Service_NFC, "[NFC-IPC] raw tag image loaded bytes=180 read_only=true");
+            return imported;
+        }
+        const char* fixture = std::getenv("AZAHAR_NFC_TEST_TAG");
+        if (fixture != nullptr && std::string_view{fixture} == "1") {
+            return RawTagImage{diagnostic_raw_memory, false};
+        }
+        return std::nullopt;
+    }();
+    return image;
+}
+
+TagInfo MakeRawTagInfo(const RawTagImage& image) {
     TagInfo info{};
     info.uuid_length = static_cast<u16>(diagnostic_raw_uid.size());
     info.protocol = PackedTagProtocol::TypeA;
     info.tag_type = PackedTagType::Type2;
-    info.uuid = diagnostic_raw_uid;
+    info.uuid = RawTagUid(image.memory);
     return info;
 }
 } // namespace
@@ -222,10 +268,9 @@ void Module::Interface::StartOtherTagScanning(Kernel::HLERequestContext& ctx) {
         return;
     }
 
-    // Explicit process-local diagnostic opt-in, never enabled by default.
-    const char* fixture = std::getenv("AZAHAR_NFC_TEST_TAG");
-    const bool diagnostic_tag = fixture != nullptr && std::string_view{fixture} == "1";
-    rb.Push(nfc->device->StartRawDetection(diagnostic_tag));
+    // Explicit process-local image or diagnostic opt-in, never enabled by default.
+    const auto& image = GetRawTagImage();
+    rb.Push(nfc->device->StartRawDetection(image.has_value()));
 }
 
 void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
@@ -244,7 +289,7 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
         rb.Push<u32>(0);
         return;
     }
-    // The synthetic fixture supports only read-only FAST_READ; no medal data is generated.
+    // The selected image supports only read-only FAST_READ; no medal data is generated.
     const auto& command = rp.PopStaticBuffer();
     LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command input_size={} output_size={} timeout_us={}",
               input_size, output_size, timeout);
@@ -252,7 +297,10 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
     Result result = ResultInvalidOperation;
     if (nfc->nfc_mode == CommunicationMode::TrainTag &&
         nfc->device->GetCurrentState() == DeviceState::TagFound) {
-        if (input_size == 0 || input_size != command.size()) {
+        const auto& image = GetRawTagImage();
+        if (!image) {
+            result = ResultInvalidOperation;
+        } else if (input_size == 0 || input_size != command.size()) {
             result = ResultInvalidArgument;
         } else {
             LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command opcode=0x{:02x}", command.front());
@@ -268,13 +316,15 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
                         const auto length = (last - first + 1) * raw_page_size;
                         if (length <= output_size) {
                             const auto offset = first * raw_page_size;
-                            std::vector<u8> response(diagnostic_raw_memory.begin() + offset,
-                                                     diagnostic_raw_memory.begin() + offset + length);
+                            const auto& memory = image->memory;
+                            std::vector<u8> response(memory.begin() + offset,
+                                                     memory.begin() + offset + length);
                             IPC::RequestBuilder rb = rp.MakeBuilder(2, 2);
                             rb.Push(ResultSuccess);
                             rb.Push<u32>(static_cast<u32>(length));
                             rb.PushStaticBuffer(std::move(response), 0);
-                            LOG_DEBUG(Service_NFC, "[NFC-IPC] fast_read fixture_bytes={}", length);
+                            LOG_DEBUG(Service_NFC, "[NFC-IPC] fast_read bytes={} source={}", length,
+                                      image->imported ? "file" : "fixture");
                             return;
                         }
                     }
@@ -427,13 +477,15 @@ void Module::Interface::GetTagInfo2(Kernel::HLERequestContext& ctx) {
 
     if (nfc->nfc_mode == CommunicationMode::TrainTag) {
         TagInfo2 tag_info{};
-        const bool detected = nfc->device->GetCurrentState() == DeviceState::TagFound;
+        const auto& image = GetRawTagImage();
+        const bool detected = image && nfc->device->GetCurrentState() == DeviceState::TagFound;
         if (detected) {
             tag_info.uuid_length = static_cast<u16>(diagnostic_raw_uid.size());
             tag_info.tag_type = PackedTagType::Type2;
-            tag_info.uuid = diagnostic_raw_uid;
+            tag_info.uuid = RawTagUid(image->memory);
             tag_info.protocol = TagProtocol::TypeA;
-            LOG_DEBUG(Service_NFC, "[NFC-IPC] diagnostic raw tag info2 uid_length=7 type=2");
+            LOG_DEBUG(Service_NFC, "[NFC-IPC] raw tag info2 uid_length=7 type=2 source={}",
+                      image->imported ? "file" : "fixture");
         }
         IPC::RequestBuilder rb = rp.MakeBuilder(25, 0);
         rb.Push(detected ? ResultSuccess : ResultInvalidOperation);
@@ -455,10 +507,12 @@ void Module::Interface::GetTagInfo(Kernel::HLERequestContext& ctx) {
     LOG_INFO(Service_NFC, "called");
 
     if (nfc->nfc_mode == CommunicationMode::TrainTag) {
-        const bool detected = nfc->device->GetCurrentState() == DeviceState::TagFound;
-        const TagInfo tag_info = detected ? MakeDiagnosticRawTagInfo() : TagInfo{};
+        const auto& image = GetRawTagImage();
+        const bool detected = image && nfc->device->GetCurrentState() == DeviceState::TagFound;
+        const TagInfo tag_info = detected ? MakeRawTagInfo(*image) : TagInfo{};
         if (detected) {
-            LOG_DEBUG(Service_NFC, "[NFC-IPC] diagnostic raw tag info uid_length=7 type=2");
+            LOG_DEBUG(Service_NFC, "[NFC-IPC] raw tag info uid_length=7 type=2 source={}",
+                      image->imported ? "file" : "fixture");
         }
         IPC::RequestBuilder rb = rp.MakeBuilder(12, 0);
         rb.Push(detected ? ResultSuccess : ResultInvalidOperation);
