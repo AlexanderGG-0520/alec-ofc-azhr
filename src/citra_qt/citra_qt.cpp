@@ -16,6 +16,8 @@
 #include <QFileDialog>
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
+#include <QTemporaryDir>
+#include <QStandardPaths>
 #include <QIcon>
 #include <QLabel>
 #include <QMessageBox>
@@ -34,6 +36,7 @@
 #endif
 #ifdef _WIN32
 #include <shlobj.h>
+#include <shellapi.h>
 #include <windows.h>
 #else
 #include <getopt.h>
@@ -5013,22 +5016,186 @@ void GMainWindow::OnMoviePlaybackCompleted() {
 
 #ifdef ENABLE_QT_UPDATE_CHECKER
 void GMainWindow::OnEmulatorUpdateAvailable() {
-    QString version_string = update_future.result();
-    if (version_string.isEmpty())
-        return;
+    const QString version = update_future.result();
+    if (version.isEmpty()) return;
 
-    QMessageBox update_prompt(this);
-    update_prompt.setWindowTitle(tr("Update Available"));
-    update_prompt.setIcon(QMessageBox::Information);
-    update_prompt.addButton(QMessageBox::Yes);
-    update_prompt.addButton(QMessageBox::Ignore);
-    update_prompt.setText(tr("Update %1 for Azahar is available.\nWould you like to download it?")
-                              .arg(version_string));
-    update_prompt.exec();
-    if (update_prompt.button(QMessageBox::Yes) == update_prompt.clickedButton()) {
-        QDesktopServices::openUrl(QUrl(QStringLiteral(
-            "https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases/tag/%1").arg(version_string)));
+    using UpdateChecker::InstallKind;
+    const QUrl release_page(QStringLiteral(
+        "https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases/tag/%1").arg(version));
+    InstallKind kind = InstallKind::Archive;
+    QString appimage;
+#ifdef _WIN32
+    // The installer writes uninst.exe; a portable installation must never be
+    // converted to an installed copy without the user's explicit choice.
+    const QFileInfo uninstaller(QCoreApplication::applicationDirPath() +
+                                QStringLiteral("/uninst.exe"));
+    if (uninstaller.isFile() && !uninstaller.isSymLink()) kind = InstallKind::WindowsInstaller;
+#elif defined(__linux__)
+    appimage = qEnvironmentVariable("APPIMAGE");
+    if (!appimage.isEmpty()) kind = InstallKind::AppImage;
+#endif
+
+    QMessageBox prompt(this);
+    prompt.setWindowTitle(tr("Update Available"));
+    prompt.setIcon(QMessageBox::Information);
+    prompt.setText(tr("Azahar update %1 is available.").arg(version));
+    const bool can_update = !emu_thread && !bundle_operation_running &&
+                            ui->action_Install_CIA->isEnabled();
+    auto* download = prompt.addButton(
+        kind == InstallKind::Archive ? tr("Download verified archive")
+                                    : tr("Download and update"), QMessageBox::AcceptRole);
+    download->setEnabled(can_update);
+    auto* page = prompt.addButton(tr("Release page"), QMessageBox::ActionRole);
+    prompt.addButton(QMessageBox::Cancel);
+    if (!can_update) {
+        prompt.setInformativeText(tr("Stop emulation and finish file operations before updating."));
+    } else if (kind == InstallKind::AppImage) {
+        prompt.setInformativeText(tr("The existing AppImage will be backed up and replaced. "
+                                     "Restart Azahar manually after the update."));
+    } else if (kind == InstallKind::WindowsInstaller) {
+        prompt.setInformativeText(tr("Azahar will close before the verified installer opens. "
+                                     "Confirm the existing installation directory in the installer."));
+    } else {
+        prompt.setInformativeText(tr("The archive will be verified and saved. Extract and install "
+                                     "it manually; your current installation will not be changed."));
     }
+    prompt.exec();
+    if (prompt.clickedButton() == page) {
+        QDesktopServices::openUrl(release_page);
+        return;
+    }
+    if (prompt.clickedButton() != download || !can_update || emu_thread ||
+        bundle_operation_running || !ui->action_Install_CIA->isEnabled()) return;
+
+    // A private temporary directory prevents accidental replacement of an
+    // existing installer or archive. For a manual archive the user chooses
+    // the destination directory, but we still refuse existing files.
+    QTemporaryDir temporary;
+    QString directory;
+    if (kind == InstallKind::Archive) {
+        directory = QFileDialog::getExistingDirectory(
+            this, tr("Save verified update"), QStandardPaths::writableLocation(
+                QStandardPaths::DownloadLocation));
+    } else if (temporary.isValid()) {
+        directory = temporary.path();
+    }
+    if (directory.isEmpty()) return;
+
+    bundle_operation_running = true;
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    auto fraction = std::make_shared<std::atomic_int>(-1);
+    QProgressDialog progress(tr("Downloading and verifying update…"), tr("Cancel"), 0, 1000, this);
+    progress.setWindowModality(Qt::ApplicationModal);
+    progress.setMinimumDuration(0);
+    progress.setAutoClose(false);
+    progress.setAutoReset(false);
+    progress.setRange(0, 0);
+    connect(&progress, &QProgressDialog::canceled, &progress, [cancelled] {
+        cancelled->store(true);
+    });
+    QTimer timer;
+    connect(&timer, &QTimer::timeout, &progress, [&progress, fraction] {
+        const int value = fraction->load();
+        if (value >= 0 && !progress.wasCanceled()) {
+            progress.setRange(0, 1000);
+            progress.setValue(value);
+        }
+    });
+    QEventLoop loop;
+    QFutureWatcher<QString> watcher;
+    connect(&watcher, &QFutureWatcher<QString>::finished, &loop, &QEventLoop::quit);
+    auto future = QtConcurrent::run([version, directory, kind, cancelled, fraction]() -> QString {
+        try {
+            const auto asset = UpdateChecker::GetUpdateAsset(version, kind);
+            if (!asset || cancelled->load()) return {};
+            const QString destination = QDir(directory).filePath(asset->name);
+            const auto callback = [cancelled, fraction](qint64 written, qint64 total) {
+                if (total > 0) {
+                    fraction->store(static_cast<int>(1000.0 * written / total));
+                }
+                return !cancelled->load();
+            };
+            return UpdateChecker::DownloadUpdate(*asset, destination, callback)
+                       ? destination : QString{};
+        } catch (const std::exception& e) {
+            LOG_ERROR(Frontend, "Update download failed: {}", e.what());
+            return {};
+        }
+    });
+    watcher.setFuture(future);
+    timer.start(100);
+    progress.show();
+    if (!watcher.isFinished()) loop.exec();
+    if (!watcher.isFinished()) cancelled->store(true);
+    future.waitForFinished();
+    timer.stop();
+    progress.hide();
+    bundle_operation_running = false;
+    const QString downloaded = future.result();
+    if (downloaded.isEmpty() || cancelled->load()) {
+        if (!cancelled->load()) {
+            QMessageBox::warning(this, tr("Update"),
+                                 tr("No matching verified update could be downloaded. "
+                                    "Your current installation is unchanged. Use the release page."));
+        }
+        return;
+    }
+
+    if (kind == InstallKind::Archive) {
+        QMessageBox::information(this, tr("Update"),
+            tr("Verified archive saved to:\n%1\nExtract it manually to update.").arg(downloaded));
+        QDesktopServices::openUrl(QUrl::fromLocalFile(directory));
+        return;
+    }
+    if (kind == InstallKind::AppImage) {
+        // Do not replace a binary while the user is playing or performing
+        // another file operation. The update is applied only after consent.
+        if (emu_thread || bundle_operation_running ||
+            QMessageBox::question(this, tr("Update"),
+                tr("Replace this AppImage now?\n%1").arg(appimage),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        bundle_operation_running = true;
+        QProgressDialog install_progress(tr("Replacing AppImage…"), tr("Cancel"), 0, 1000, this);
+        install_progress.setWindowModality(Qt::ApplicationModal);
+        install_progress.setAutoClose(false);
+        install_progress.setAutoReset(false);
+        install_progress.setMinimumDuration(0);
+        const bool success = UpdateChecker::InstallAppImage(downloaded, appimage,
+            [&install_progress](qint64 written, qint64 total) {
+                if (total > 0) install_progress.setValue(static_cast<int>(1000.0 * written / total));
+                return !install_progress.wasCanceled();
+            });
+        install_progress.hide();
+        bundle_operation_running = false;
+        if (success) {
+            QMessageBox::information(this, tr("Update"),
+                tr("AppImage updated. Close and reopen Azahar to use the new version. "
+                   "The previous AppImage is kept as a backup."));
+        } else {
+            QMessageBox::warning(this, tr("Update"),
+                tr("AppImage replacement failed. The original remains in place. "
+                   "Check file permissions and existing backups."));
+        }
+        return;
+    }
+#ifdef _WIN32
+    if (kind == InstallKind::WindowsInstaller) {
+        if (QMessageBox::question(this, tr("Update"),
+                tr("Close Azahar and open the verified installer?"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes ||
+            emu_thread || bundle_operation_running) return;
+        // Keep the installer alive after normal application shutdown.
+        if (!close()) return;
+        temporary.setAutoRemove(false);
+        const auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(
+            nullptr, L"open", reinterpret_cast<LPCWSTR>(downloaded.utf16()),
+            nullptr, nullptr, SW_SHOWNORMAL));
+        if (result <= 32) {
+            QMessageBox::warning(nullptr, tr("Update"),
+                tr("Could not launch the installer. Open it manually:\n%1").arg(downloaded));
+        }
+    }
+#endif
 }
 #endif
 
