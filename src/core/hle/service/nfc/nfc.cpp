@@ -24,7 +24,7 @@ namespace Service::NFC {
 
 std::optional<RawTagMemory> MakeDiagnosticRawTag(std::string_view profile) {
     if (profile != "1" && profile != "yc-header" && profile != "yw3-derived" &&
-        profile != "yw3-zero") {
+        profile != "yw3-zero" && profile != "yw3-id-probe") {
         return std::nullopt;
     }
     RawTagMemory data{};
@@ -43,19 +43,27 @@ std::optional<RawTagMemory> MakeDiagnosticRawTag(std::string_view profile) {
     data[14] = 0x12;
     data[16] = 0xfe;
     data[0x29 * raw_page_size + 3] = 0xff;
-    if (profile == "yc-header" || profile == "yw3-derived" || profile == "yw3-zero") {
+    if (profile == "yc-header" || profile == "yw3-derived" || profile == "yw3-zero" ||
+        profile == "yw3-id-probe") {
         constexpr std::array<u8, 12> header{0xf5, 0x10, 0x12, 0x00, 0x42, 0x41,
                                             0x42, 0x4f, 0x00, 0x01, 0x00, 0x01};
         std::copy(header.begin(), header.end(), data.begin() + 12);
     }
-    if (profile == "yw3-derived" || profile == "yw3-zero") {
+    if (profile == "yw3-derived" || profile == "yw3-zero" || profile == "yw3-id-probe") {
         // Synthetic protection settings; the remaining payload is not a real medal.
         data[0x29 * raw_page_size + 3] = 6;
         data[0x2a * raw_page_size] = 0x80;
     }
-    if (profile == "yw3-zero") {
+    if (profile == "yw3-zero" || profile == "yw3-id-probe") {
         const std::array<u8, 7> uid{data[0], data[1], data[2], data[4], data[5], data[6], data[7]};
-        const std::array<u8, 48> plaintext{}; // Zero sums produce zero checksums in all 3 blocks.
+        std::array<u8, 48> plaintext{};
+        if (profile == "yw3-id-probe") {
+            // Synthetic parser input; no claim of corresponding to any real medal.
+            plaintext[4] = '0';
+            plaintext[5] = '0';
+            plaintext[6] = '1';
+            plaintext[15] = static_cast<u8>(plaintext[4] + plaintext[5] + plaintext[6]);
+        }
         const auto ciphertext = Yw3Crypt(DeriveYw3Keys(uid), plaintext);
         std::copy(ciphertext.begin(), ciphertext.end(), data.begin() + 6 * raw_page_size);
     }
@@ -345,7 +353,8 @@ void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
                 }
                 auto credentials = image->imported ? std::nullopt : GetDiagnosticCredentials();
                 if (!image->imported && fixture && (std::string_view{fixture} == "yw3-derived" ||
-                                                    std::string_view{fixture} == "yw3-zero")) {
+                                                    std::string_view{fixture} == "yw3-zero" ||
+                                                    std::string_view{fixture} == "yw3-id-probe")) {
                     const auto keys = DeriveYw3Keys(RawTagUid(image->memory));
                     credentials = RawTagCredentials{keys.pwd, {0xbe, 0xef}};
                 }

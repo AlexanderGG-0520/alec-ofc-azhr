@@ -98,6 +98,25 @@ TEST_CASE("YW3 public key derivation vector", "[core][nfc][yw3]") {
     }
 }
 
+TEST_CASE("Synthetic nonzero identifier profile has valid checksums", "[core][nfc][raw]") {
+    using namespace Service::NFC;
+    const auto tag = MakeDiagnosticRawTag("yw3-id-probe");
+    REQUIRE(tag);
+    const std::array<u8, 7> uid{0x04, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc};
+    const auto keys = DeriveYw3Keys(uid);
+    std::array<u8, 48> encrypted{};
+    std::copy_n(tag->begin() + 24, encrypted.size(), encrypted.begin());
+    const auto plain = Yw3Crypt(keys, encrypted);
+    CHECK(plain[4] == '0');
+    CHECK(plain[5] == '0');
+    CHECK(plain[6] == '1');
+    CHECK(Yw3ChecksumsValid(plain));
+    CHECK(plain[0x1c] == 0);
+    CHECK(plain[0x1d] == 0);
+    CHECK(plain[0x2c] == 0);
+    CHECK(plain[0x2d] == 0);
+}
+
 TEST_CASE("YW3 AES CTR uses the standard counter order", "[core][nfc][yw3]") {
     using namespace Service::NFC;
     Yw3Keys keys{};
