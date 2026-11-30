@@ -314,3 +314,35 @@ GDB Stub の命令退避処理をテスト可能なヘルパーに抽出し、re
 [NXP NTAG213 データシート](https://www.nxp.com/docs/en/data-sheet/NTAG213_215_216.pdf) §10.4 は `A2` を1ページ4バイトの WRITE と定義する。AUTH0 以上のページでは、PROT が0でも書込みは認証保護され、PROT=1では読取りも保護される。ロックビットも別途有効になる。ゲーム側の上記コードは仕様と整合するが、実際の `A2` コマンドや ACK/NAK は今回観測しておらず、新しい書込み実装は追加していない。
 
 [公式 FAQ](https://www.youkai-watch.jp/busters2/guide/faq/) はヨースケによる T 妖気解放の操作を説明し、[バンダイの玩具説明書](https://toy.bandai.co.jp/assets/products/youkai/documents/4549660117414000.pdf) はトレジャーメダル1枚に妖気1つを保存・書換え可能と説明する。両資料とも上記バイトや、てんくう・だいち・ぼうけんの内部 ID との対応を示さない。チャージ・解放・消費と各コード経路の対応は引き続き未確定。
+
+## 公開解析資産の照合: 妖気マスタとペイロード
+
+### 更新版のゲームデータと MOD の比較
+
+[Unlocked Yo-ki Shop](https://gamebanana.com/mods/619683) の配布ファイル `unlocked_yo-ki_shop_99bc3.7z`（GameBanana file ID 1885896、MD5 `d1463842b8005be33eff66b9f3db7880`、SHA-256 `5a848e98638fb73b4b5d6dfd1622eb0cc61ce5b3d29190443efc86b29349daf7`）を取得し、所有ゲームの元データと読み取り専用で比較した。配布物は `another_shop.cfg.bin`、`shop_shpTUB001_0.01.cfg.bin`、`ShopLimit.ips` を含む。IPS は適用していない。MOD の再配布を許す明示的なライセンスは確認できず、内容はリポジトリに含めない。
+
+[yo-docs の YWB2 ショップ資料](https://github.com/YKW-Modding/yo-docs/blob/27e9cce7caedc838c2127d40d128c9b5a89b4261/modding-resources/shops/ywb2.md) は前者を妖気ショップの詳細、後者を選択肢として説明する。所有する base / update の ARC0 索引を確認し、元のショップ設定は base 側、`data/res/aura/aura_config_0.03.19.cfg.bin` と `data/res/text/system_text_ja.cfg.bin` は update 側の上書きがあることを確認した。以降のマスタ・表示名と実行コードは update 側を使用する。[t2b 仕様](https://github.com/YKW-Modding/yo-docs/blob/27e9cce7caedc838c2127d40d128c9b5a89b4261/modding-resources/file-formats/t2b.md) と [CfgBinEditor](https://github.com/onepiecefreak3/CfgBinEditor) の読み取り方式を参照してレコードを比較した。
+
+元の選択肢には `SHOP_CONFIG_INFO` が46件、MODには97件ある。`another_shop` の `SHOP_ITEM` は元・MODとも103件で、そのうち56レコードが異なる。更新版の `AURA_INFO` は97件で、各レコードにはキーと1〜97の番号が2回入る。MOD のショップ側では97行すべての第3値がこのマスタのキーに一致し、それに対応する第5値もマスタ番号に一致した。さらに update の日本語 `system_text` は97キーすべてに名前を与える。これは各ファイルの実データの相互照合であり、表示順だけを数値として採用したものではない。
+
+| 日本語名 | 更新版のマスタ番号 | マスタの32ビットキー | 公開93件一覧の位置（1始まり） |
+|---|---:|---:|---:|
+| ぼうけん | 67 | `0x63d4902b` | 64 |
+| てんくう | 82 | `0x8d3d492a` | 78 |
+| だいち | 84 | `0x645eec1f` | 80 |
+
+[Mt. Wildwood の一覧](https://mail.mtwildwood.net/busters2/dream-medals) は93件を掲載し、YW3と同順としている。表記のルビを除去した比較では93名すべてが更新版97件と一致し、残る4件は `極・ゴッド`、`だいひほう`、`ミステリー`、`シャドウ`。掲載順とマスタ番号は上表のとおり異なる。表示名・マスタキー・マスタ番号の対応はローカル実データと MOD の静的照合で、全97件の TSV はローカル一時ファイル `/tmp/ywb2-phase16-aura-index.tsv` にのみ作成した。32ビットキーはマスタ参照用であり NFC の36進数メダル識別値ではない。
+
+### 妖気解放スクリプトとフィールドの対応
+
+update の `seq/menu/AuraReleaseMenu_003.08.xq`（XQ32）を所有データから取得し、[XtractQuery](https://github.com/onepiecefreak3/XtractQuery) の Linux 版 6.0.3 で実際に展開した。ソースの調査時コミットは `435f890369a9f2f23aeefcbd0d304ca29637f610`。同リポジトリにはライセンスファイルを確認できなかったため、スクリプト出力やツールを本リポジトリには含めない。
+
+展開結果の `AuraRelease_Start` は NFC の場合に `sub2110(57, 0)` の結果を取り、0なら妖気なし側へ進み、それ以外を `sub15985`、`medal_ym%02d`、`aura_telop_%02d` の引数として使う。更新版 ARM の `0x53d800` のディスパッチ表で操作57は `0x53e048` となる。そこから `0x79d244` は、`0x79ff40` がチェックサム結果に応じて選んだ16バイトブロックの `+0x0c`、`+0x0d` を上位・下位として読み出す。従って平文全体では第2ブロックの `+0x1c..+0x1d` または第3の `+0x2c..+0x2d` が、妖気解放画面に渡る**ビッグエンディアンの妖気番号**であることが、スクリプトと ARM の静的解析を結ぶ強い根拠である。`0` は同画面で妖気なし扱い。
+
+同スクリプトの NFC 処理は操作60に値0を渡し、操作61を続けて呼ぶ。ARM の操作60は加工先 `+0x0c..+0x0d` に引数を書き、操作61は `0x547ab0` の書き戻し準備へ進む。解放時に0を書き戻す経路と整合するが、実物のメダル、実際の WRITE 成功、上記3番号を含む有効な合成ペイロードの動的観測は行っていない。したがって実チップの全形式への一般化は未検証。
+
+### ツール・ライセンスと残る範囲
+
+- [clockwork](https://github.com/watchmakerers/clockwork) コミット `422e07e4e86895edb8a7f9af00c1cb95d28326ee` は MIT。所有する更新版コードを一時領域で実際に読み込み、`recomp disasm` で `0x53e268..`、`recomp fn` で `0x787954` を確認し、`recomp emit` で37832関数・118ファイルのCを生成できた。生成物はゲームコード由来であり公開リポジトリに含めない。生成Cはレジスター操作を中心とするため型付き逆コンパイルではない。`runtime/src/hle/offline.cpp` の NFC は利用不可として扱う実装で、完成した YC チップ対応は提供しない。公開 [Issue #8](https://github.com/watchmakerers/clockwork/issues/8) は YWB2 起動上の問題も報告している。
+- [yo-docs](https://github.com/YKW-Modding/yo-docs) コミット `27e9cce7caedc838c2127d40d128c9b5a89b4261` は t2b / XPCK と XtractQuery 等への資料を提供する。リポジトリの LICENSE は just-the-docs の MIT 表示であり、個々の資料の再配布条件を一般化しない。[Yo-kai_Editor_B2](https://github.com/YureiResearchInstitute/Yo-kai_Editor_B2) コミット `990809487492a95dec388ee04d2eab80e190c88d` は MIT。`hackslash_baura.xml` は B 妖気の定義であり、今回の T 妖気マスタや NFC メダルを直接記述するものではない。関連 issue / PR と直近の履歴も確認し、上記の確定事項を超える NFC フィールド定義は見つけていない。
+- 中国語・韓国語の公開検索も行ったが、今回のバイト配置または ID 対応を独立して裏付ける技術資料は確認できなかった。メダル種別の36進数範囲表の初期化元・実データ、チャージ履歴ビットの意味、および実メダルでの動的検証は未解決のまま。
