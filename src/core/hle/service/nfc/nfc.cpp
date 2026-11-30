@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <cstdlib>
+#include <string_view>
 #include "common/archives.h"
 #include "core/core.h"
 #include "core/hle/ipc_helpers.h"
@@ -128,7 +130,10 @@ void Module::Interface::Disconnect(Kernel::HLERequestContext& ctx) {
             rb.Push(result);
             return;
         }
+        nfc->device->UnloadAmiibo();
         rb.Push(nfc->device->StopCommunication());
+        nfc->device->GetActivateEvent()->Clear();
+        nfc->device->GetDeactivateEvent()->Clear();
         return;
     }
 
@@ -159,6 +164,41 @@ void Module::Interface::StartDetection(Kernel::HLERequestContext& ctx) {
     rb.Push(result);
 }
 
+void Module::Interface::StartOtherTagScanning(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    const auto scan_parameter = rp.Pop<u16>();
+    const auto scan_mask = rp.Pop<u32>();
+    LOG_INFO(Service_NFC, "[NFC-IPC] raw_scan param=0x{:04x} mask=0x{:08x}",
+             scan_parameter, scan_mask);
+
+    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+    if (nfc->nfc_mode != CommunicationMode::TrainTag) {
+        rb.Push(ResultInvalidOperation);
+        return;
+    }
+
+    // Explicit process-local diagnostic opt-in, never enabled by default.
+    const char* fixture = std::getenv("AZAHAR_NFC_TEST_TAG");
+    const bool diagnostic_tag = fixture != nullptr && std::string_view{fixture} == "1";
+    rb.Push(nfc->device->StartRawDetection(diagnostic_tag));
+}
+
+void Module::Interface::SendTagCommand(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    const auto input_size = rp.Pop<u32>();
+    const auto output_size = rp.Pop<u32>();
+    const auto timeout = rp.Pop<u64>();
+    LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_command input_size={} output_size={} timeout_us={}",
+              input_size, output_size, timeout);
+
+    // Do not return synthetic success or modify output buffers until a backend exists.
+    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+    rb.Push(nfc->nfc_mode == CommunicationMode::TrainTag &&
+                    nfc->device->GetCurrentState() == DeviceState::TagFound
+                ? ResultNotSupported
+                : ResultInvalidOperation);
+}
+
 void Module::Interface::StopDetection(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
 
@@ -168,10 +208,8 @@ void Module::Interface::StopDetection(Kernel::HLERequestContext& ctx) {
     switch (nfc->nfc_mode) {
     case CommunicationMode::Ntag:
     case CommunicationMode::Amiibo:
-        result = nfc->device->StopDetection();
-        break;
     case CommunicationMode::TrainTag:
-        LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", nfc->nfc_mode);
+        result = nfc->device->StopDetection();
         break;
     default:
         result = ResultInvalidOperation;
@@ -303,7 +341,7 @@ void Module::Interface::GetTagInfo2(Kernel::HLERequestContext& ctx) {
     if (nfc->nfc_mode == CommunicationMode::TrainTag) {
         LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", nfc->nfc_mode);
         IPC::RequestBuilder rb = rp.MakeBuilder(25, 0);
-        rb.Push(ResultSuccess);
+        rb.Push(ResultNotSupported);
         rb.PushRaw<TagInfo2>({});
         return;
     }
@@ -325,7 +363,7 @@ void Module::Interface::GetTagInfo(Kernel::HLERequestContext& ctx) {
     if (nfc->nfc_mode == CommunicationMode::TrainTag) {
         LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", nfc->nfc_mode);
         IPC::RequestBuilder rb = rp.MakeBuilder(12, 0);
-        rb.Push(ResultSuccess);
+        rb.Push(ResultNotSupported);
         rb.PushRaw<TagInfo>({});
         return;
     }
