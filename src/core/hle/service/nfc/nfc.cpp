@@ -273,8 +273,6 @@ void Module::Interface::GetStatus(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
     DeviceState state = DeviceState::NotInitialized;
 
-    LOG_DEBUG(Service_NFC, "called");
-
     if (nfc->nfc_mode == CommunicationMode::TrainTag) {
         LOG_ERROR(Service_NFC, "CommunicationMode  {} not implemented", nfc->nfc_mode);
     } else {
@@ -284,6 +282,8 @@ void Module::Interface::GetStatus(Kernel::HLERequestContext& ctx) {
     IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
     rb.Push(ResultSuccess);
     rb.PushEnum(state);
+    LOG_DEBUG(Service_NFC, "[NFC-IPC] tag_state={} mode={}", static_cast<u32>(state),
+              static_cast<u32>(nfc->nfc_mode));
 }
 
 void Module::Interface::GetTargetConnectionStatus(Kernel::HLERequestContext& ctx) {
@@ -301,6 +301,8 @@ void Module::Interface::GetTargetConnectionStatus(Kernel::HLERequestContext& ctx
 
     CommunicationState status{};
     const auto result = nfc->device->GetCommunicationStatus(status);
+    LOG_DEBUG(Service_NFC, "[NFC-IPC] communication_state={} mode={}",
+              static_cast<u32>(status), static_cast<u32>(nfc->nfc_mode));
     IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
     rb.Push(result);
     rb.PushEnum(status);
