@@ -231,6 +231,34 @@ Result NfcDevice::StartDetection(TagProtocol allowed_protocol) {
     return ResultSuccess;
 }
 
+Result NfcDevice::StartRawDetection(bool diagnostic_tag) {
+    const auto connection_result = CheckConnectionState();
+    if (connection_result.IsError()) {
+        return connection_result;
+    }
+    if (!is_initalized || communication_state != CommunicationState::Initialized ||
+        (device_state != DeviceState::Initialized && device_state != DeviceState::TagRemoved)) {
+        return ResultInvalidOperation;
+    }
+
+    // Raw mode must not reload an amiibo or signal detection without a tag by default.
+    is_tag_in_range = false;
+    amiibo_filename.clear();
+    tag_in_range_event->Clear();
+    tag_out_of_range_event->Clear();
+    device_state = DeviceState::SearchingForTag;
+    allowed_protocols = TagProtocol::All;
+
+    if (diagnostic_tag) {
+        // A deliberate diagnostic fixture: no UID, contents or successful reads.
+        device_state = DeviceState::TagFound;
+        tag_in_range_event->Signal();
+        LOG_WARNING(Service_NFC, "[NFC-IPC] diagnostic raw tag detected (no tag data)");
+    }
+    LOG_DEBUG(Service_NFC, "[NFC-IPC] raw_scan_state={}", static_cast<u32>(device_state));
+    return ResultSuccess;
+}
+
 Result NfcDevice::StopDetection() {
     const auto connection_result = CheckConnectionState();
     if (connection_result.IsError()) {
