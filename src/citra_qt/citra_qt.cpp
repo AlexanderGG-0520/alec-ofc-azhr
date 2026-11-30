@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <QEventLoop>
 #include <QFileDialog>
+#include <QFileSystemWatcher>
 #include <QFutureWatcher>
 #include <QIcon>
 #include <QLabel>
@@ -1148,110 +1149,310 @@ void GMainWindow::ConnectMenuEvents() {
     auto* yc_manager = new QAction(tr("Virtual YC Chip Manager…"), this);
     ui->menu_File->insertAction(ui->menu_Amiibo->menuAction(), yc_manager);
     connect_menu(yc_manager, [this] {
+        if (auto* existing = findChild<QDialog*>(QStringLiteral("virtual_yc_manager"))) {
+            existing->showNormal();
+            existing->raise();
+            existing->activateWindow();
+            return;
+        }
+
         const QString library = QDir(QString::fromStdString(
             FileUtil::GetUserPath(FileUtil::UserPath::UserDir))).filePath(QStringLiteral("yc-chips"));
         if (!QDir().mkpath(library)) {
             QMessageBox::warning(this, tr("Virtual YC Chip"), tr("Could not create the chip library."));
             return;
         }
+
         auto* dialog = new QDialog(this);
+        dialog->setObjectName(QStringLiteral("virtual_yc_manager"));
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setWindowTitle(tr("Virtual YC Chip Manager"));
-        dialog->resize(540, 430);
+        dialog->resize(640, 480);
         auto* layout = new QVBoxLayout(dialog);
-        auto* description = new QLabel(tr("Create and manage synthetic chips. Only Sky, Earth and Adventure have been verified in YWB2."), dialog);
+        auto* description = new QLabel(
+            tr("Manage your virtual chips here. Sky, Earth and Adventure have been verified in "
+               "YWB2; all other numbers and YW3 compatibility are experimental."), dialog);
         description->setWordWrap(true);
         layout->addWidget(description);
-        auto* chips = new QListWidget(dialog);
+
+        const auto aura_label = [this](u16 value) {
+            switch (value) {
+            case 0:
+                return tr("Consumed / empty");
+            case 67:
+                return tr("Adventure / ぼうけん");
+            case 82:
+                return tr("Sky / てんくう");
+            case 84:
+                return tr("Earth / だいち");
+            default:
+                return tr("Yo-ki %1 (unverified)").arg(value);
+            }
+        };
+
+        auto* library_group = new QGroupBox(tr("Saved chips"), dialog);
+        auto* library_layout = new QVBoxLayout(library_group);
+        auto* chips = new QListWidget(library_group);
         chips->setAccessibleName(tr("Saved chips"));
-        layout->addWidget(chips);
-        auto* message = new QLabel(dialog);
-        message->setWordWrap(true);
-        layout->addWidget(message);
-        auto* form = new QFormLayout;
-        auto* name = new QLineEdit(dialog);
+        library_layout->addWidget(chips);
+        auto* library_buttons = new QHBoxLayout;
+        auto* insert = new QPushButton(tr("Insert selected"), library_group);
+        auto* remove = new QPushButton(tr("Eject chip"), library_group);
+        auto* rename = new QPushButton(tr("Rename"), library_group);
+        auto* erase = new QPushButton(tr("Delete"), library_group);
+        auto* refresh_button = new QPushButton(tr("Refresh"), library_group);
+        for (auto* button : {insert, remove, rename, erase, refresh_button}) {
+            library_buttons->addWidget(button);
+        }
+        library_layout->addLayout(library_buttons);
+        auto* active = new QLabel(library_group);
+        active->setWordWrap(true);
+        library_layout->addWidget(active);
+        layout->addWidget(library_group, 1);
+
+        auto* create_group = new QGroupBox(tr("Create a chip"), dialog);
+        auto* form = new QFormLayout(create_group);
+        auto* name = new QLineEdit(create_group);
         name->setPlaceholderText(tr("Name for the new chip"));
-        auto* aura = new QComboBox(dialog);
-        aura->setEditable(true);
-        aura->completer()->setFilterMode(Qt::MatchContains);
-        aura->completer()->setCompletionMode(QCompleter::PopupCompletion);
+        auto* aura = new QComboBox(create_group);
+        // Only actual entries may be selected; free-form text must not silently select a different ID.
         for (int i = 1; i <= 97; ++i) {
-            const QString label = i == 82 ? tr("Sky / てんくう — verified in YWB2") :
-                                  i == 84 ? tr("Earth / だいち — verified in YWB2") :
-                                  i == 67 ? tr("Adventure / ぼうけん — verified in YWB2") :
-                                            tr("Unverified");
-            aura->addItem(QStringLiteral("%1 — %2").arg(i).arg(label), i);
+            aura->addItem(QStringLiteral("%1 — %2").arg(i).arg(aura_label(i)), i);
         }
         aura->setCurrentIndex(81);
         form->addRow(tr("Chip name"), name);
         form->addRow(tr("Yo-ki"), aura);
-        layout->addLayout(form);
-        auto* buttons = new QHBoxLayout;
-        auto* create = new QPushButton(tr("Create chip"), dialog);
-        auto* insert = new QPushButton(tr("Insert selected"), dialog);
-        auto* remove = new QPushButton(tr("Remove chip"), dialog);
-        auto* refresh_button = new QPushButton(tr("Refresh"), dialog);
-        buttons->addWidget(create); buttons->addWidget(insert); buttons->addWidget(remove);
-        buttons->addWidget(refresh_button);
-        layout->addLayout(buttons);
-        auto refresh = [this, chips, library] {
-            chips->clear();
-            const auto files = QDir(library).entryInfoList({QStringLiteral("*.ayc")}, QDir::Files,
-                                                            QDir::Name | QDir::IgnoreCase);
-            for (const auto& file : files) {
-                const auto tag = Service::NFC::LoadVirtualYc(file.absoluteFilePath().toStdString());
-                const auto value = tag ? Service::NFC::GetVirtualYcAura(*tag) : std::nullopt;
-                const QString state = !value ? tr("Unknown or incomplete") :
-                                      *value == 0 ? tr("Consumed / empty") :
-                                                    tr("Yo-ki %1").arg(*value);
-                auto* item = new QListWidgetItem(tr("%1 — %2").arg(file.completeBaseName(), state), chips);
-                item->setData(Qt::UserRole, file.absoluteFilePath());
-            }
+        auto* create = new QPushButton(tr("Create chip"), create_group);
+        form->addRow(create);
+        layout->addWidget(create_group);
+
+        auto* message = new QLabel(dialog);
+        message->setWordWrap(true);
+        layout->addWidget(message);
+        auto* close = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+        connect(close, &QDialogButtonBox::rejected, dialog, &QDialog::close);
+        layout->addWidget(close);
+
+        const auto selected_path = [chips]() {
+            const auto* item = chips->currentItem();
+            return item ? item->data(Qt::UserRole).toString() : QString{};
         };
-        auto insert_path = [this](const QString& path) {
-            if (!emu_thread || !emu_thread->IsRunning()) return false;
-            auto nfc = system.ServiceManager().GetService<Service::NFC::Module::Interface>("nfc:u");
-            if (!nfc) return false;
+        const auto active_path = [this]() {
+            if (!emu_thread || !system.IsPoweredOn()) {
+                return QString{};
+            }
             std::scoped_lock lock{system.Kernel().GetHLELock()};
-            return nfc->InsertVirtualYc(path.toStdString());
-        };
-        connect(refresh_button, &QPushButton::clicked, dialog, [refresh] { refresh(); });
-        connect(insert, &QPushButton::clicked, dialog, [chips, message, insert_path, this] {
-            auto* item = chips->currentItem();
-            if (!item) { message->setText(tr("Select a chip first.")); return; }
-            message->setText(insert_path(item->data(Qt::UserRole).toString()) ?
-                tr("Chip inserted.") : tr("Could not insert. Start a game and remove any active tag first."));
-        });
-        connect(remove, &QPushButton::clicked, dialog, [this, message] {
-            if (!emu_thread || !emu_thread->IsRunning()) { message->setText(tr("Start a game first.")); return; }
             auto nfc = system.ServiceManager().GetService<Service::NFC::Module::Interface>("nfc:u");
-            if (!nfc) { message->setText(tr("NFC service is unavailable.")); return; }
-            { std::scoped_lock lock{system.Kernel().GetHLELock()}; nfc->RemoveVirtualYc(); }
-            message->setText(tr("Chip removed."));
-        });
-        connect(create, &QPushButton::clicked, dialog, [this, name, aura, message, library, refresh, insert_path] {
-            const QString label = name->text().trimmed();
-            if (!aura->currentData().isValid()) {
-                message->setText(tr("Select a yo-ki from the list.")); return;
+            return nfc ? QString::fromStdString(nfc->GetInsertedVirtualYcPath()) : QString{};
+        };
+        const auto update_controls = [this, chips, active, insert, remove, rename, erase,
+                                      selected_path, active_path] {
+            const QString selected = selected_path();
+            const QString inserted = active_path();
+            const bool has_selection = !selected.isEmpty();
+            const bool selected_in_use = has_selection && selected == inserted;
+            const bool game_open = emu_thread && system.IsPoweredOn();
+            active->setText(inserted.isEmpty()
+                                ? tr("No virtual chip inserted")
+                                : tr("Inserted: %1").arg(QFileInfo(inserted).completeBaseName()));
+            insert->setEnabled(game_open && has_selection && inserted.isEmpty() &&
+                               chips->currentItem()->data(Qt::UserRole + 1).toBool());
+            remove->setEnabled(game_open && !inserted.isEmpty());
+            rename->setEnabled(has_selection && !selected_in_use);
+            erase->setEnabled(has_selection && !selected_in_use);
+        };
+        const auto refresh = [this, chips, library, aura_label, selected_path, update_controls] {
+            const QString selected = selected_path();
+            {
+                const QSignalBlocker blocker(chips);
+                chips->clear();
+                const auto files = QDir(library).entryInfoList(
+                    {QStringLiteral("*.ayc")}, QDir::Files | QDir::NoSymLinks,
+                    QDir::Name | QDir::IgnoreCase);
+                for (const auto& file : files) {
+                    const auto tag =
+                        Service::NFC::LoadVirtualYc(file.absoluteFilePath().toStdString());
+                    const auto value = tag ? Service::NFC::GetVirtualYcAura(*tag) : std::nullopt;
+                    const QString state = value ? aura_label(*value) : tr("Unknown or incomplete");
+                    auto* item = new QListWidgetItem(
+                        tr("%1 — %2").arg(file.completeBaseName(), state), chips);
+                    item->setData(Qt::UserRole, file.absoluteFilePath());
+                    item->setData(Qt::UserRole + 1, tag.has_value());
+                    if (file.absoluteFilePath() == selected) {
+                        chips->setCurrentItem(item);
+                    }
+                }
+                if (!chips->currentItem() && chips->count() > 0) {
+                    chips->setCurrentRow(0);
+                }
             }
+            update_controls();
+        };
+        const auto select_path = [chips](const QString& path) {
+            for (int i = 0; i < chips->count(); ++i) {
+                if (chips->item(i)->data(Qt::UserRole).toString() == path) {
+                    chips->setCurrentRow(i);
+                    return;
+                }
+            }
+        };
+        const auto valid_name = [](const QString& label) {
             if (label.isEmpty() || label == QStringLiteral(".") || label == QStringLiteral("..") ||
-                label.contains(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]"))) || label.endsWith(QChar(u'.'))) {
-                message->setText(tr("Enter a valid chip name without file path characters.")); return;
+                label.endsWith(QChar(u'.')) || label.toUtf8().size() > 200) {
+                return false;
+            }
+            const QString forbidden = QStringLiteral("\\/:*?\"<>|");
+            for (const QChar ch : label) {
+                if (ch.unicode() < 0x20 || forbidden.contains(ch)) {
+                    return false;
+                }
+            }
+            const QString stem = label.section(QChar(u'.'), 0, 0).trimmed().toUpper();
+            static const QRegularExpression reserved(
+                QStringLiteral("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$"));
+            return !reserved.match(stem).hasMatch();
+        };
+        const auto available_path = [](const QString& path) {
+            const QFileInfo info(path);
+            return !info.exists() && !info.isSymLink();
+        };
+        const auto insert_path = [this](const QString& path) {
+            if (!emu_thread || !system.IsPoweredOn()) {
+                return false;
+            }
+            std::scoped_lock lock{system.Kernel().GetHLELock()};
+            auto nfc = system.ServiceManager().GetService<Service::NFC::Module::Interface>("nfc:u");
+            return nfc && nfc->GetInsertedVirtualYcPath().empty() &&
+                   nfc->InsertVirtualYc(path.toStdString());
+        };
+
+        connect(chips, &QListWidget::currentItemChanged, dialog, [update_controls] {
+            update_controls();
+        });
+        connect(refresh_button, &QPushButton::clicked, dialog, refresh);
+        connect(insert, &QPushButton::clicked, dialog,
+                [this, message, selected_path, insert_path, update_controls] {
+            const QString path = selected_path();
+            if (path.isEmpty()) {
+                return;
+            }
+            message->setText(insert_path(path)
+                                 ? tr("Chip inserted.")
+                                 : tr("Could not insert. Start a compatible game and eject any active tag."));
+            update_controls();
+        });
+        connect(remove, &QPushButton::clicked, dialog,
+                [this, message, active_path, update_controls, refresh] {
+            if (active_path().isEmpty() || !emu_thread || !system.IsPoweredOn()) {
+                update_controls();
+                return;
+            }
+            {
+                std::scoped_lock lock{system.Kernel().GetHLELock()};
+                auto nfc =
+                    system.ServiceManager().GetService<Service::NFC::Module::Interface>("nfc:u");
+                if (nfc && !nfc->GetInsertedVirtualYcPath().empty()) {
+                    nfc->RemoveVirtualYc();
+                }
+            }
+            message->setText(active_path().isEmpty() ? tr("Chip ejected.")
+                                                     : tr("Could not eject the chip in this NFC mode."));
+            refresh();
+        });
+        connect(create, &QPushButton::clicked, dialog,
+                [this, name, aura, message, library, valid_name, available_path, refresh, select_path] {
+            const QString label = name->text().trimmed();
+            if (!valid_name(label)) {
+                message->setText(tr("Enter a valid chip name without file path characters."));
+                return;
             }
             const QString path = QDir(library).filePath(label + QStringLiteral(".ayc"));
-            if (QFileInfo::exists(path)) { message->setText(tr("A chip with that name already exists.")); return; }
+            if (!available_path(path)) {
+                message->setText(tr("A chip with that name already exists."));
+                return;
+            }
             std::array<u8, 7> uid{4};
-            for (std::size_t i = 1; i < uid.size(); ++i)
+            for (std::size_t i = 1; i < uid.size(); ++i) {
                 uid[i] = static_cast<u8>(QRandomGenerator::system()->generate());
-            const auto tag = Service::NFC::MakeVirtualYcTag(static_cast<u16>(aura->currentData().toUInt()), uid);
+            }
+            const auto tag =
+                Service::NFC::MakeVirtualYcTag(static_cast<u16>(aura->currentData().toUInt()), uid);
             if (!tag || !Service::NFC::SaveVirtualYc(path.toStdString(), *tag)) {
-                message->setText(tr("Could not save the chip.")); return;
+                message->setText(tr("Could not save the chip."));
+                return;
             }
             refresh();
-            message->setText(insert_path(path) ? tr("Chip created and inserted.") :
-                tr("Chip created. Select it and insert when the game is ready."));
+            select_path(path);
+            message->setText(tr("Chip created. Insert it when the game is ready."));
             name->clear();
         });
+        connect(rename, &QPushButton::clicked, dialog,
+                [this, dialog, message, library, selected_path, active_path, valid_name,
+                 available_path, refresh, select_path] {
+            const QString old_path = selected_path();
+            if (old_path.isEmpty() || old_path == active_path()) {
+                return;
+            }
+            bool accepted = false;
+            const QString label = QInputDialog::getText(
+                dialog, tr("Rename chip"), tr("New name:"), QLineEdit::Normal,
+                QFileInfo(old_path).completeBaseName(), &accepted).trimmed();
+            if (!accepted) {
+                return;
+            }
+            if (!valid_name(label)) {
+                message->setText(tr("Enter a valid chip name without file path characters."));
+                return;
+            }
+            const QString new_path = QDir(library).filePath(label + QStringLiteral(".ayc"));
+            if (new_path == old_path) {
+                return;
+            }
+            // The emulation may have continued while the confirmation dialog was open.
+            if (old_path == active_path() || !available_path(new_path) ||
+                !QFile::rename(old_path, new_path)) {
+                message->setText(tr("Could not rename. Eject the chip and choose an unused name."));
+                return;
+            }
+            refresh();
+            select_path(new_path);
+            message->setText(tr("Chip renamed."));
+        });
+        connect(erase, &QPushButton::clicked, dialog,
+                [this, dialog, message, selected_path, active_path, refresh] {
+            const QString path = selected_path();
+            if (path.isEmpty() || path == active_path()) {
+                return;
+            }
+            if (QMessageBox::question(dialog, tr("Delete chip"),
+                                      tr("Permanently delete \"%1\"?")
+                                          .arg(QFileInfo(path).completeBaseName()),
+                                      QMessageBox::Yes | QMessageBox::No,
+                                      QMessageBox::No) != QMessageBox::Yes) {
+                return;
+            }
+            if (path == active_path() || !QFile::remove(path)) {
+                message->setText(tr("Could not delete the chip. Eject it first."));
+                return;
+            }
+            refresh();
+            message->setText(tr("Chip deleted."));
+        });
+
+        // Observe atomic replacements performed by guest WRITE, including consumption.
+        auto* watcher = new QFileSystemWatcher(dialog);
+        watcher->addPath(library);
+        auto* refresh_timer = new QTimer(dialog);
+        refresh_timer->setSingleShot(true);
+        refresh_timer->setInterval(200);
+        connect(watcher, &QFileSystemWatcher::directoryChanged, dialog,
+                [refresh_timer] { refresh_timer->start(); });
+        connect(refresh_timer, &QTimer::timeout, dialog, refresh);
+        // Keep insertion controls in sync across game start, pause, and shutdown.
+        auto* state_timer = new QTimer(dialog);
+        connect(state_timer, &QTimer::timeout, dialog, update_controls);
+        state_timer->start(500);
+
         refresh();
         dialog->show();
     });

@@ -49,6 +49,9 @@ public:
 
         bool InsertVirtualYc(const std::string& path);
         void RemoveVirtualYc();
+        std::string GetInsertedVirtualYcPath() const {
+            return nfc->device->GetInsertedVirtualYcPath();
+        }
 
     protected:
         /**

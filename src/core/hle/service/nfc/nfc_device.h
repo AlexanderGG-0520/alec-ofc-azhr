@@ -45,6 +45,12 @@ public:
     }
     bool InsertVirtualYc(const std::string& path);
     void RemoveVirtualYc();
+    std::string GetInsertedVirtualYcPath() const {
+        if (!raw_inserted || !raw_image || !*raw_image) {
+            return {};
+        }
+        return (**raw_image).virtual_path;
+    }
     bool IsRawInserted() const { return raw_inserted; }
     Result Mount();
     Result MountAmiibo();
