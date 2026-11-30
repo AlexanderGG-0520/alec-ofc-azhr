@@ -1,7 +1,7 @@
 # YC chip compatibility investigation (phase 1)
 
-This change adds diagnostics and initial raw NFC (mode 3) lifecycle support,
-not YC chip emulation. No medal, aura, or reward is generated. Amiibo validation
+This change adds diagnostics, raw NFC (mode 3) lifecycle support, and raw scan
+state handling with an opt-in diagnostic tag, not YC chip emulation. No medal, aura, or reward is generated. Amiibo validation
 and save formats remain unchanged.
 
 ## Collecting a trace
@@ -31,8 +31,8 @@ and save formats remain unchanged.
 - `tag_state` / `communication_state`: state values and communication mode.
 - The new trace does not dump UID, buffer contents, credentials or raw tag data.
 
-The documented raw tag command `nfc:u 0x00200102` (SendTagCommand) currently has
-no handler. Do not assume it is called by YWB2 until a trace confirms it.
+The documented raw tag command `nfc:u 0x00200102` (SendTagCommand) now has a
+diagnostic handler that logs sizes and returns an error; no raw data backend exists. Do not assume it is called by YWB2 until a trace confirms it.
 
 References: [3dbrew NFC services](https://www.3dbrew.org/wiki/NFC_Services),
 [SendTagCommand](https://www.3dbrew.org/wiki/NFC:SendTagCommand).
@@ -73,3 +73,20 @@ with handle descriptors and communication_state=2 after Connect. Record the next
 command (especially 0x001F or 0x0020 if present). Repeat cancel/reopen to check
 state cleanup. The exact real-hardware behavior and runtime results remain
 unverified; do not infer successful tag reads from synthetic stub responses.
+
+## Phase 3: raw scan and diagnostic tag
+
+The maintainer's second YWB2 trace confirms successful event replies, adapter
+state 2, and StartOtherTagScanning (0x001F0080) with arguments 0 and 0xffffffff.
+The game subsequently polls communication status. Phase 3 implements raw scan
+state transitions without reloading amiibo data. The second scan argument is
+not interpreted because its semantics are unknown.
+
+First test normally: `raw_scan_state=2` should appear. Then restart Azahar with
+`AZAHAR_NFC_TEST_TAG=1` in the environment and repeat. The diagnostic fixture
+sets tag state 3 and signals the activation event. It does not have a UID or
+contents and does not simulate successful tag reads. SendTagCommand logs its
+input/output sizes and timeout and returns an error rather than synthetic
+success. Raw GetTagInfo also returns an unsupported error. Capture the next
+command and repeat cancellation/reopening. No environment variable is needed
+for normal amiibo use. Phase 3 has not been compiled or runtime-tested here.
