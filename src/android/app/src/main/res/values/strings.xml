@@ -1149,4 +1149,9 @@
     <string name="yc_manager_error">Could not complete the chip operation. Use an unused name and eject the chip first.</string>
     <string name="yc_manager_confirm_delete">Delete %1$s?</string>
     <string name="yc_manager_notice">Experimental virtual chips. Only selected Yo-ki have been tested in-game. Reopen the manager after reading a chip to refresh its state.</string>
+    <string name="yw_update_install">Download and install</string>
+    <string name="yw_update_release_page">Release page</string>
+    <string name="yw_update_permission">Allow Azahar to install updates, then return and tap Download and install again.</string>
+    <string name="yw_update_downloading">Downloading and verifying the update…</string>
+    <string name="yw_update_failed">The update could not be downloaded or verified. No changes were installed. Try again or open the release page.</string>
 </resources>

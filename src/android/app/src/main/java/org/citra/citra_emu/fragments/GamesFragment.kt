@@ -266,10 +266,7 @@ class GamesFragment : Fragment() {
                 if (latestReleaseTag != null && isAdded &&
                     !parentFragmentManager.isStateSaved
                 ) {
-                    UpdateAvailableNotificationFragment.newInstance(
-                        latestReleaseTag,
-                        checkForPrereleaseUpdates
-                    ).show(parentFragmentManager, UpdateAvailableNotificationFragment.TAG)
+                    UpdateAvailableNotificationFragment.newInstance(latestReleaseTag).show(parentFragmentManager, UpdateAvailableNotificationFragment.TAG)
                 }
             }
             homeViewModel.updatePromptShown = true

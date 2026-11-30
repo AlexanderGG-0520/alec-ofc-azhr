@@ -4,7 +4,13 @@
 
 package org.citra.citra_emu.features.updatechecker
 
+import android.content.Context
+import android.content.pm.PackageManager
+import java.io.File
 import java.net.HttpURLConnection
+import java.security.MessageDigest
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.net.URL
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.json.Json
@@ -12,6 +18,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.longOrNull
 import org.citra.citra_emu.BuildConfig
 import org.citra.citra_emu.utils.Log
 
@@ -23,6 +30,7 @@ object UpdateChecker {
             val url = URL(urlString)
             connection = url.openConnection() as HttpURLConnection
             connection.requestMethod = "GET"
+            connection.instanceFollowRedirects = false
             connection.connectTimeout = 15.seconds.inWholeMilliseconds.toInt()
             connection.readTimeout = 15.seconds.inWholeMilliseconds.toInt()
 
@@ -92,6 +100,104 @@ object UpdateChecker {
         } catch (e: Exception) {
             Log.error("[UpdateChecker] Invalid YW release metadata: $e")
             null
+        }
+    }
+
+    /** Returns only a verified newer vanilla APK for the installed application. */
+    suspend fun downloadApk(context: Context, tag: String): File {
+        val current = version(BuildConfig.GIT_VERSION) ?: error("Not a release build")
+        val target = version(tag) ?: error("Invalid release tag")
+        require(newer(target, current))
+        val response = getResponse(
+            "https://api.github.com/repos/AlexanderGG-0520/alec-ofc-azhr/releases/tags/$tag"
+        ) ?: error("Could not obtain release metadata")
+        val release = Json.parseToJsonElement(response).jsonObject
+        require(release["draft"]?.jsonPrimitive?.booleanOrNull == false)
+        require(release["tag_name"]?.jsonPrimitive?.content == tag)
+        val assets = release["assets"] as? JsonArray ?: error("Missing release assets")
+        val candidates = assets.map { it.jsonObject }.filter {
+            val name = it["name"]?.jsonPrimitive?.content.orEmpty()
+            name.endsWith(".apk") && name.contains("vanilla", ignoreCase = true) &&
+                !name.contains("debug", ignoreCase = true)
+        }
+        val asset = candidates.singleOrNull() ?: error("No unique vanilla APK")
+        val url = asset["browser_download_url"]?.jsonPrimitive?.content ?: error("Missing URL")
+        val expected = asset["digest"]?.jsonPrimitive?.content.orEmpty()
+        require(Regex("^sha256:[0-9a-fA-F]{64}$").matches(expected))
+        val size = asset["size"]?.jsonPrimitive?.longOrNull ?: error("Missing size")
+        require(size in 1L..1_073_741_824L)
+        val initial = URL(url)
+        require(initial.protocol == "https" && initial.host == "github.com" &&
+            initial.path.startsWith("/AlexanderGG-0520/alec-ofc-azhr/releases/download/$tag/"))
+        val directory = File(context.cacheDir, "yw-updates")
+        check(directory.isDirectory || directory.mkdirs())
+        val temporary = File.createTempFile("download-", ".apk", directory)
+        var success = false
+        try {
+            var next = initial
+            var connection: HttpURLConnection? = null
+            try {
+                for (redirect in 0..5) {
+                    currentCoroutineContext().ensureActive()
+                    require(next.protocol == "https" && next.host in setOf(
+                        "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"
+                    ))
+                    val request = next.openConnection() as HttpURLConnection
+                    connection = request
+                    request.instanceFollowRedirects = false
+                    request.connectTimeout = 15_000
+                    request.readTimeout = 30_000
+                    val status = request.responseCode
+                    if (status == HttpURLConnection.HTTP_OK) break
+                    require(status in setOf(301, 302, 303, 307, 308))
+                    val location = request.getHeaderField("Location") ?: error("Missing redirect")
+                    next = URL(next, location)
+                    request.disconnect()
+                    connection = null
+                }
+                val request = connection ?: error("Too many redirects")
+                require(request.responseCode == HttpURLConnection.HTTP_OK)
+                val digest = MessageDigest.getInstance("SHA-256")
+                var written = 0L
+                request.inputStream.use { input ->
+                    temporary.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            written += count
+                            require(written <= size)
+                            digest.update(buffer, 0, count)
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                require(written == size && actual.equals(expected.substringAfter(':'), true))
+            } finally {
+                connection?.disconnect()
+            }
+            val pm = context.packageManager
+            @Suppress("DEPRECATION")
+            val archive = pm.getPackageArchiveInfo(temporary.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                ?: error("Invalid APK")
+            @Suppress("DEPRECATION")
+            val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            require(archive.packageName == installed.packageName)
+            require(archive.longVersionCode > installed.longVersionCode)
+            val installedSigners = installed.signingInfo?.apkContentsSigners?.toSet()
+                ?: error("Missing installed signer")
+            val archiveSigners = archive.signingInfo?.apkContentsSigners?.toSet()
+                ?: error("Missing APK signer")
+            require(installedSigners.isNotEmpty() && installedSigners == archiveSigners)
+            currentCoroutineContext().ensureActive()
+            val result = File(directory, "update.apk")
+            check(temporary.renameTo(result))
+            success = true
+            return result
+        } finally {
+            if (!success) temporary.delete()
         }
     }
 }
