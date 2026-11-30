@@ -156,3 +156,18 @@ trace. The source file is never modified. Password authentication, writes,
 medal-specific format and aura handling are not implemented. The imported dump
 path and new code have not been runtime-tested; phase 5's partial read response
 is confirmed only by the maintainer's log.
+
+## Phase 7: guest call-site tracing without a physical medal
+
+When no reference medal dump is available, retain the blank fixture and trace
+where the guest issues GetTagInfo and SendTagCommand. The SVC layer logs
+`[NFC-GUEST]` at Debug level with guest title ID, thread ID, PC, LR and SP,
+without reading guest stack contents or logging tag data. Use these addresses
+with the exact running game version's decrypted executable and ExHeader in
+an ARM disassembler; the PC/LR can be inside an SDK wrapper, so follow callers
+or use a debugger to establish where the 24-byte response is validated.
+
+Run again with `AZAHAR_NFC_TEST_TAG=1` and `*:Info Service.NFC:Debug`.
+Collect `rg -n 'NFC-GUEST|fast_read|raw_command' azahar_log.txt` and the precise
+on-screen message. This is a diagnostic change only; no game validation is
+patched and no aura ID is assumed. Build and runtime checks remain pending.
