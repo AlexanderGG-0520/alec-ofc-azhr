@@ -5,6 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <system_error>
 #include <catch2/catch_test_macros.hpp>
 #include <cryptopp/sha.h>
 #include "core/hle/service/nfc/raw_tag.h"
@@ -247,6 +248,88 @@ TEST_CASE("Synthetic YC aura values round trip with distinct UIDs", "[core][nfc]
         CHECK(Yw3ChecksumsValid(plain));
         CHECK((plain[0x1c] << 8 | plain[0x1d]) == aura);
         CHECK((plain[0x2c] << 8 | plain[0x2d]) == aura);
+    }
+}
+
+TEST_CASE("Virtual YC generation preserves the verified diagnostic profiles", "[core][nfc][raw]") {
+    using namespace Service::NFC;
+    constexpr std::array<u8, 7> uid{0x04, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc};
+    CHECK(MakeVirtualYcTag(67, uid) == MakeDiagnosticRawTag("yw3-aura-bouken"));
+    CHECK(MakeVirtualYcTag(82, uid) == MakeDiagnosticRawTag("yw3-aura-tenkuu"));
+    CHECK(MakeVirtualYcTag(84, uid) == MakeDiagnosticRawTag("yw3-aura-daichi"));
+    CHECK(MakeVirtualYcTag(0, uid) == MakeDiagnosticRawTag("yw3-id-probe"));
+
+    // The protocol field is 16-bit BE; this does not imply the game accepts this number.
+    const auto wide = MakeVirtualYcTag(0x1234, uid);
+    REQUIRE(wide);
+    CHECK(GetVirtualYcAura(*wide) == 0x1234);
+    auto invalid_uid = uid;
+    invalid_uid[0] = 0;
+    CHECK_FALSE(MakeVirtualYcTag(82, invalid_uid));
+}
+
+TEST_CASE("All YWB2 master numbers survive a persisted synthetic consumption cycle",
+          "[core][nfc][raw]") {
+    using namespace Service::NFC;
+    const auto path = (std::filesystem::temp_directory_path() /
+                       ("azahar-yc-consumption-" + std::to_string(
+                           std::chrono::steady_clock::now().time_since_epoch().count())))
+                          .string();
+    struct Cleanup {
+        const std::string& path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    } cleanup{path};
+
+    // This exercises the tag protocol and persistence, not the game's unlock conditions.
+    constexpr std::array<u8, 8> pages{0x0e, 0x0f, 0x10, 0x11, 0x0a, 0x0b, 0x0c, 0x0d};
+    for (u16 aura = 1; aura <= 97; ++aura) {
+        const std::array<u8, 7> uid{4, 1, 2, 3, 4, 5, static_cast<u8>(aura)};
+        const auto initial = MakeVirtualYcTag(aura, uid);
+        const auto empty = MakeVirtualYcTag(0, uid);
+        REQUIRE(initial);
+        REQUIRE(empty);
+        REQUIRE(SaveVirtualYc(path, *initial));
+        const auto loaded = LoadVirtualYc(path);
+        REQUIRE(loaded == initial);
+        RawTagImage image{*loaded, false, path};
+
+        const auto keys = DeriveYw3Keys(uid);
+        const RawTagCredentials credentials{keys.pwd, {0xbe, 0xef}};
+        RawTagAuthentication authentication;
+        std::array<u8, 5> auth_command{0x1b};
+        std::copy(keys.pwd.begin(), keys.pwd.end(), auth_command.begin() + 1);
+        REQUIRE(authentication.Authenticate(auth_command, 2, credentials).status ==
+                RawAuthStatus::Success);
+        const auto before = RawTagFastRead(image.memory, 0, 0x2a, 172,
+                                          authentication.IsAuthenticated());
+        REQUIRE(before);
+        CHECK(before->size() == 172);
+        CHECK(GetVirtualYcAura(image.memory) == aura);
+
+        for (const u8 page : pages) {
+            std::array<u8, 6> command{0xa2, page};
+            std::copy_n(empty->begin() + page * raw_page_size, raw_page_size,
+                        command.begin() + 2);
+            REQUIRE(RawTagWrite(image, command, authentication.IsAuthenticated()) ==
+                    RawWriteStatus::Success);
+            CHECK(LoadVirtualYc(path) == image.memory);
+        }
+
+        authentication.Reset();
+        const auto reopened = LoadVirtualYc(path);
+        REQUIRE(reopened == empty);
+        CHECK(GetVirtualYcAura(*reopened) == 0);
+        CHECK_FALSE(RawTagFastRead(*reopened, 0, 0x2a, 172,
+                                   authentication.IsAuthenticated()));
+        REQUIRE(authentication.Authenticate(auth_command, 2, credentials).status ==
+                RawAuthStatus::Success);
+        const auto after = RawTagFastRead(*reopened, 0, 0x2a, 172,
+                                         authentication.IsAuthenticated());
+        REQUIRE(after);
+        CHECK(std::equal(after->begin(), after->end(), empty->begin()));
     }
 }
 
