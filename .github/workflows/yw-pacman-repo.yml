@@ -1,21 +1,25 @@
 name: Azahar YW pacman repository
 
 on:
-  push:
-    branches:
-      - integration/yw
-    paths:
-      - .github/workflows/yw-pacman-repo.yml
-      - .github/pacman-repo-trigger/**
-      - packaging/aur/**
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      source_run_id:
+        description: Run containing the validated Arch package
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       version:
-        description: Published release tag (blank selects newest published version)
+        description: Exact published release tag
         type: string
-        required: false
+        required: true
+      source_run_id:
+        description: Successful release build run containing the Arch package
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -31,6 +35,11 @@ jobs:
     outputs:
       version: ${{ steps.select.outputs.version }}
       ref: ${{ steps.select.outputs.ref }}
+      sha: ${{ steps.select.outputs.sha }}
+      source_run_id: ${{ steps.select.outputs.source_run_id }}
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Resolve release
         id: select
@@ -38,109 +47,60 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
           REQUESTED_VERSION: ${{ inputs.version }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
         run: |
           set -euo pipefail
-          version="${RELEASE_TAG:-${REQUESTED_VERSION:-}}"
-          if [[ -z "$version" ]]; then
-            version="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft == false) | .tag_name' | grep -E '^yw-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
-          fi
-          [[ "$version" =~ ^yw-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid release tag"; exit 1; }
+          version="$REQUESTED_VERSION"
+          [[ "$version" =~ ^yw-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$GITHUB_REF" == "refs/heads/master" || "$GITHUB_REF" == "refs/heads/integration/yw" || "$GITHUB_REF" == "refs/heads/release/$version" ]]
           gh api "repos/$GH_REPO/releases/tags/$version" | jq -e --arg version "$version" '.draft == false and .tag_name == $version' >/dev/null
           ref="release/$version"
-          gh api "repos/$GH_REPO/git/ref/heads/$ref" --jq '.object.sha' >/dev/null
-          printf 'version=%s\nref=%s\n' "$version" "$ref" >> "$GITHUB_OUTPUT"
-  build:
-    name: Build Arch x86_64 package
-    needs: resolve-release
-    runs-on: ubuntu-latest
-    container:
-      image: archlinux:base-devel
-    steps:
-      - name: Install build bootstrap packages
-        run: pacman -Syu --noconfirm --needed git sudo
-      - name: Check out selected YW release branch
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.resolve-release.outputs.ref }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Pin checkout to published release commit
-        shell: bash
-        env:
-          VERSION: ${{ needs.resolve-release.outputs.version }}
-        run: |
-          set -euo pipefail
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          source_sha="$(git rev-parse "refs/tags/$VERSION^{commit}")"
-          git merge-base --is-ancestor "$source_sha" HEAD || { echo "::error::Tag is not contained in release branch"; exit 1; }
-          git checkout --detach "$source_sha"
-          echo "Building $VERSION at $source_sha"
-      - name: Prepare non-root builder
-        shell: bash
-        run: |
-          set -euo pipefail
-          useradd --create-home --shell /bin/bash builder
-          printf 'builder ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/azahar-yw-builder
-          chmod 0440 /etc/sudoers.d/azahar-yw-builder
-          install -d -o builder -g builder /home/builder/azahar-yw
-          cp packaging/aur/{PKGBUILD,.SRCINFO,azahar-yw-launcher,azahar-yw.desktop} /home/builder/azahar-yw/
-          chown -R builder:builder /home/builder/azahar-yw
-      - name: Build signed-repository input
-        shell: bash
-        env:
-          VERSION: ${{ needs.resolve-release.outputs.version }}
-        run: |
-          set -euo pipefail
-          # The source repository can be private. Use the checked-out commit
-          # locally rather than asking makepkg to clone it anonymously.
-          sudo -H -u builder git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          source_sha="$(sudo -H -u builder git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
-          sudo -H -u builder env \
-            AZAHAR_YW_SOURCE_REPO="file://$GITHUB_WORKSPACE" \
-            AZAHAR_YW_SOURCE_REF="commit=$source_sha" \
-            AZAHAR_YW_RELEASE_TAG="$VERSION" \
-            bash -c 'cd /home/builder/azahar-yw && makepkg --syncdeps --noconfirm --cleanbuild'
-          # makepkg also emits azahar-yw-git-debug by default.
-          # Publish only the real package, not the debug-symbol package.
-          shopt -s nullglob
-          packages=(/home/builder/azahar-yw/azahar-yw-git-[0-9]*-x86_64.pkg.tar.zst)
-          if [[ ${#packages[@]} -ne 1 ]]; then
-            printf '::error::Expected exactly one non-debug azahar-yw-git package, found %s\n' "${#packages[@]}"
-            printf 'Candidate: %s\n' "${packages[@]}"
-            exit 1
-          fi
-          mkdir -p package-output
-          cp -- "${packages[0]}" package-output/
-          pkg="package-output/$(basename -- "${packages[0]}")"
-          pacman -Qip "$pkg"
-          pacman -Qlp "$pkg" | grep -F '/usr/bin/azahar-yw'
-      - name: Upload binary package for signing
-        uses: actions/upload-artifact@v7
-        with:
-          name: azahar-yw-pacman-x86_64
-          path: package-output/*.pkg.tar.zst
-          if-no-files-found: error
-          retention-days: 7
+          sha="$(gh api "repos/$GH_REPO/git/ref/tags/$version" | jq -er '.object | select(.type == "commit") | .sha')"
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN_ID" | jq -e --arg sha "$sha" --arg ref "$ref" --arg current "$GITHUB_RUN_ID" '
+            .head_sha == $sha and .head_branch == $ref and .path == ".github/workflows/yw-release.yml" and
+            ((.id | tostring) == $current or (.status == "completed" and .conclusion == "success"))
+          ' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN_ID/jobs?per_page=100" | jq -e '
+            ([.jobs[] | select(.name == "aur-validation" and .conclusion == "success")] | length) == 1 and
+            ([.jobs[] | select(.name == "verify-assets" and .conclusion == "success")] | length) == 1
+          ' >/dev/null
+          printf 'version=%s\nref=%s\nsha=%s\nsource_run_id=%s\n' "$version" "$ref" "$sha" "$SOURCE_RUN_ID" >> "$GITHUB_OUTPUT"
 
   sign-and-stage:
     name: Sign repository and stage Pages
-    needs: build
+    needs: resolve-release
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       pages: write
     container:
       image: archlinux:base-devel
     steps:
       - name: Install repository tooling
-        run: pacman -Syu --noconfirm --needed gnupg pacman
-      - name: Download built package
+        run: pacman -Syu --noconfirm --needed gnupg pacman git python
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Reuse validated Arch package
         uses: actions/download-artifact@v7
         with:
-          name: azahar-yw-pacman-x86_64
+          name: yw-arch-package-${{ needs.resolve-release.outputs.version }}
+          run-id: ${{ needs.resolve-release.outputs.source_run_id }}
+          github-token: ${{ github.token }}
           path: package-output
+      - name: Verify source and package before signing
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve-release.outputs.version }}
+          SOURCE_SHA: ${{ needs.resolve-release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/verify-yw-arch-package.py package-output "$VERSION" "$SOURCE_SHA"
+          [[ "$(pacman -Qp package-output/*.pkg.tar.zst)" == "azahar-yw-git ${VERSION#yw-v}.r0.g${SOURCE_SHA:0:12}-1" ]]
       - name: Import the existing maintainer signing key
         shell: bash
         env:
@@ -204,9 +164,9 @@ jobs:
 
   deploy:
     name: Publish pacman repository to GitHub Pages
-    needs: sign-and-stage
-    # Only trusted source refs can publish the signed repository.
-    if: github.ref == 'refs/heads/integration/yw' || github.ref == 'refs/heads/master' || github.event_name == 'release'
+    needs: [resolve-release, sign-and-stage]
+    # workflow_call retains the release caller's ref.
+    if: github.ref == 'refs/heads/integration/yw' || github.ref == 'refs/heads/master' || github.ref == format('refs/heads/release/{0}', needs.resolve-release.outputs.version)
     runs-on: ubuntu-latest
     permissions:
       pages: write

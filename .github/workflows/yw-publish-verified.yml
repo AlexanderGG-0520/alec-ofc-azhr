@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.marker.outputs.version }}
+      source_run_id: ${{ steps.marker.outputs.source_run_id }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -46,7 +47,7 @@ jobs:
             printf 'ARTIFACT_ID=%s\n' "$(jq -r .artifact_id "$marker")"
             printf 'ARTIFACT_SHA256=%s\n' "$(jq -r .artifact_sha256 "$marker")"
           } >> "$GITHUB_ENV"
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\nsource_run_id=%s\n' "$version" "$(jq -r .dry_run_id "$marker")" >> "$GITHUB_OUTPUT"
           git checkout --detach "$dry_sha"
       - name: Validate dry-run provenance and obtain exact payload
         shell: bash
@@ -103,6 +104,15 @@ jobs:
                   assert hashlib.file_digest(file, "sha256").hexdigest() == digest, name
               print(digest, name)
           PY
+      - name: Retrieve validated Arch package from the same dry-run
+        uses: actions/download-artifact@v7
+        with:
+          name: yw-arch-package-${{ env.VERSION }}
+          run-id: ${{ env.DRY_RUN_ID }}
+          github-token: ${{ github.token }}
+          path: arch-package
+      - name: Verify Arch package before publishing any release
+        run: python3 .github/scripts/verify-yw-arch-package.py arch-package "$VERSION" "$DRY_SHA"
       - name: Create draft, verify all uploaded assets, then publish
         shell: bash
         run: |
@@ -140,22 +150,15 @@ jobs:
           echo "Published $VERSION from dry-run $DRY_RUN_ID, artifact $ARTIFACT_ID; no rebuild." >> "$GITHUB_STEP_SUMMARY"
 
   publish-pacman:
-    name: Dispatch signed Arch Linux distribution
+    name: Publish signed Arch repository (reuse package)
     needs: publish-verified
-    runs-on: ubuntu-latest
+    uses: ./.github/workflows/yw-pacman-repo.yml
+    with:
+      version: ${{ needs.publish-verified.outputs.version }}
+      source_run_id: ${{ needs.publish-verified.outputs.source_run_id }}
     permissions:
-      actions: write
+      actions: read
       contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      VERSION: ${{ needs.publish-verified.outputs.version }}
-    steps:
-      - name: Start pacman distribution for the exact published tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$VERSION" =~ ^yw-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh api "repos/$GH_REPO/releases/tags/$VERSION" | jq -e --arg version "$VERSION" '.draft == false and .tag_name == $version' >/dev/null
-          gh workflow run yw-pacman-repo.yml --repo "$GH_REPO" --ref integration/yw -f "version=$VERSION"
-          echo "Dispatched signed pacman distribution for $VERSION (Pages deployment is tracked in its own workflow)." >> "$GITHUB_STEP_SUMMARY"
+      pages: write
+      id-token: write
+    secrets: inherit

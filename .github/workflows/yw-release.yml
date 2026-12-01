@@ -113,11 +113,8 @@ jobs:
             fi
 
             tag_target="$GITHUB_SHA"
-            if [[ "$GITHUB_EVENT_NAME" == "push" && "$should_publish" == "true" ]]; then
-              # The release-trigger marker is a dedicated commit on top of the tested source.
-              # Keep the tag on that tested source commit, not on the marker-only commit.
-              tag_target="$(git rev-parse HEAD^)"
-            fi
+            # Tag the actual built commit. Verified-payload publication instead
+            # pins its tag to the original dry-run commit.
           else
             echo "::error::Use release/yw-vX.Y.Z, or integration/yw for an Android dry-run."
             exit 1
@@ -548,6 +545,7 @@ jobs:
   aur-validation:
     needs: prepare
     env:
+      VERSION: ${{ needs.prepare.outputs.version }}
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_COMPILERCHECK: content
       CCACHE_SLOPPINESS: time_macros
@@ -614,6 +612,7 @@ jobs:
             CCACHE_SLOPPINESS="$CCACHE_SLOPPINESS" \
             AZAHAR_YW_SOURCE_REPO="file://$GITHUB_WORKSPACE" \
             AZAHAR_YW_SOURCE_REF="commit=$GITHUB_SHA" \
+            AZAHAR_YW_RELEASE_TAG="$VERSION" \
             makepkg --syncdeps --noconfirm --cleanbuild
           sudo -u builder env CCACHE_DIR="$CCACHE_DIR" ccache --show-stats
           {
@@ -635,6 +634,25 @@ jobs:
           ! grep -Fq '/usr/share/applications/org.azahar_emu.Azahar.desktop' package-files.txt
           ! grep -Fq '/usr/share/icons/hicolor/scalable/apps/org.azahar_emu.Azahar.svg' package-files.txt
           cat package-files.txt
+          expected_version="${VERSION#yw-v}.r0.g${GITHUB_SHA:0:12}-1"
+          [[ "$(pacman -Qp "$package")" == "azahar-yw-git $expected_version" ]]
+          [[ "$package" == "azahar-yw-git-$expected_version-x86_64.pkg.tar.zst" ]]
+          mkdir -p "$GITHUB_WORKSPACE/arch-package"
+          cp -- "$package" "$GITHUB_WORKSPACE/arch-package/"
+          (
+            cd "$GITHUB_WORKSPACE/arch-package"
+            printf '%s\n' "$VERSION" > RELEASE_TAG
+            printf '%s\n' "$GITHUB_SHA" > SOURCE_SHA
+            sha256sum -- "$package" > SHA256SUMS.txt
+          )
+      - name: Preserve actual validated Arch package
+        uses: actions/upload-artifact@v7
+        with:
+          name: yw-arch-package-${{ env.VERSION }}
+          path: arch-package/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
 
       - name: Export compiler cache for future release branches
         if: success() && startsWith(github.ref, 'refs/heads/release/yw-v')
@@ -661,6 +679,12 @@ jobs:
           pattern: azahar-${{ env.VERSION }}-*
           merge-multiple: true
           path: release-assets
+      - uses: actions/download-artifact@v7
+        with:
+          name: yw-arch-package-${{ env.VERSION }}
+          path: arch-package
+      - name: Verify preserved Arch package
+        run: python3 .github/scripts/verify-yw-arch-package.py arch-package "$VERSION" "$GITHUB_SHA"
       - name: Validate payload and compute checksums
         shell: bash
         run: |
@@ -717,22 +741,15 @@ jobs:
           gh release upload "$VERSION" release-assets/* --clobber
 
   publish-pacman:
-    name: Dispatch signed Arch Linux distribution
+    name: Publish signed Arch repository (reuse package)
     needs: [prepare, publish]
-    runs-on: ubuntu-latest
+    uses: ./.github/workflows/yw-pacman-repo.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      source_run_id: ${{ format('{0}', github.run_id) }}
     permissions:
-      actions: write
+      actions: read
       contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      VERSION: ${{ needs.prepare.outputs.version }}
-    steps:
-      - name: Start pacman distribution for the exact published tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$VERSION" =~ ^yw-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh api "repos/$GH_REPO/releases/tags/$VERSION" | jq -e --arg version "$VERSION" '.draft == false and .tag_name == $version' >/dev/null
-          gh workflow run yw-pacman-repo.yml --repo "$GH_REPO" --ref integration/yw -f "version=$VERSION"
-          echo "Dispatched signed pacman distribution for $VERSION (Pages deployment is tracked in its own workflow)." >> "$GITHUB_STEP_SUMMARY"
+      pages: write
+      id-token: write
+    secrets: inherit
