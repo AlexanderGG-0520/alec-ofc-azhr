@@ -1235,9 +1235,10 @@ void GMainWindow::ConnectMenuEvents() {
         auto* insert = new QPushButton(tr("Insert selected"), library_group);
         auto* remove = new QPushButton(tr("Eject chip"), library_group);
         auto* rename = new QPushButton(tr("Rename"), library_group);
+        auto* duplicate = new QPushButton(tr("Duplicate"), library_group);
         auto* erase = new QPushButton(tr("Delete"), library_group);
         auto* refresh_button = new QPushButton(tr("Refresh"), library_group);
-        for (auto* button : {insert, remove, rename, erase, refresh_button}) {
+        for (auto* button : {insert, remove, rename, duplicate, erase, refresh_button}) {
             library_buttons->addWidget(button);
         }
         library_layout->addLayout(library_buttons);
@@ -1323,7 +1324,7 @@ void GMainWindow::ConnectMenuEvents() {
             auto nfc = system.ServiceManager().GetService<Service::NFC::Module::Interface>("nfc:u");
             return nfc ? QString::fromStdString(nfc->GetInsertedVirtualYcPath()) : QString{};
         };
-        const auto update_controls = [this, chips, active, insert, remove, rename, erase,
+        const auto update_controls = [this, chips, active, insert, remove, rename, duplicate, erase,
                                       selected_path, active_path] {
             const QString selected = selected_path();
             const QString inserted = active_path();
@@ -1337,6 +1338,8 @@ void GMainWindow::ConnectMenuEvents() {
                                chips->currentItem()->data(Qt::UserRole + 1).toBool());
             remove->setEnabled(game_open && !inserted.isEmpty());
             rename->setEnabled(has_selection && !selected_in_use);
+            duplicate->setEnabled(has_selection && !selected_in_use &&
+                                  chips->currentItem()->data(Qt::UserRole + 1).toBool());
             erase->setEnabled(has_selection && !selected_in_use);
         };
         const auto refresh = [this, chips, library, aura_label, selected_path, update_controls] {
@@ -1473,6 +1476,45 @@ void GMainWindow::ConnectMenuEvents() {
             select_path(path);
             message->setText(tr("Chip created. Insert it when the game is ready."));
             name->clear();
+        });
+        connect(duplicate, &QPushButton::clicked, dialog,
+                [this, dialog, message, library, selected_path, active_path, valid_name,
+                 available_path, refresh, select_path] {
+            const QString source = selected_path();
+            if (source.isEmpty() || source == active_path()) {
+                return;
+            }
+            bool accepted = false;
+            const QString label = QInputDialog::getText(
+                dialog, tr("Duplicate chip"), tr("New name:"), QLineEdit::Normal,
+                QFileInfo(source).completeBaseName() + tr(" (Copy)"), &accepted).trimmed();
+            if (!accepted) {
+                return;
+            }
+            const QString target = QDir(library).filePath(label + QStringLiteral(".ayc"));
+            if (!valid_name(label) || !available_path(target) || source == active_path() ||
+                QFileInfo(source).isSymLink()) {
+                message->setText(tr("Could not duplicate. Eject the chip and choose an unused name."));
+                return;
+            }
+            const auto original = Service::NFC::LoadVirtualYc(source.toStdString());
+            const auto number = original ? Service::NFC::GetVirtualYcAura(*original) : std::nullopt;
+            if (!number) {
+                message->setText(tr("Could not read the source chip."));
+                return;
+            }
+            std::array<u8, 7> uid{4};
+            for (std::size_t i = 1; i < uid.size(); ++i) {
+                uid[i] = static_cast<u8>(QRandomGenerator::system()->generate());
+            }
+            const auto tag = Service::NFC::MakeVirtualYcTag(*number, uid);
+            if (!tag || !Service::NFC::SaveVirtualYc(target.toStdString(), *tag)) {
+                message->setText(tr("Could not save the duplicate chip."));
+                return;
+            }
+            refresh();
+            select_path(target);
+            message->setText(tr("Chip duplicated."));
         });
         connect(rename, &QPushButton::clicked, dialog,
                 [this, dialog, message, library, selected_path, active_path, valid_name,

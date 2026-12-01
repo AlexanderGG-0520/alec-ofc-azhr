@@ -141,7 +141,10 @@ object VirtualYcManagerDialog {
 
     private fun actions(activity: Activity, titleId: Long, directory: File, file: File) {
         if (!available(activity)) return
-        val choices = intArrayOf(R.string.yc_manager_insert, R.string.yc_manager_rename, R.string.yc_manager_delete)
+        val choices = intArrayOf(
+            R.string.yc_manager_insert, R.string.yc_manager_rename,
+            R.string.yc_manager_duplicate, R.string.yc_manager_delete
+        )
         MaterialAlertDialogBuilder(activity)
             .setTitle(file.nameWithoutExtension)
             .setItems(choices.map { activity.getString(it) }.toTypedArray()) { _, index ->
@@ -155,7 +158,16 @@ object VirtualYcManagerDialog {
                     1 -> askName(activity, titleId, directory, file.nameWithoutExtension) { target ->
                         canModify(file) && !target.exists() && file.renameTo(target)
                     }
-                    2 -> MaterialAlertDialogBuilder(activity)
+                    2 -> askName(activity, titleId, directory, "${file.nameWithoutExtension} (Copy)") { target ->
+                        if (!canModify(file)) {
+                            false
+                        } else {
+                            val number = NativeLibrary.readVirtualYcAura(nativePath(file))
+                            val uid = ByteArray(6).also { random.nextBytes(it) }
+                            number >= 0 && NativeLibrary.createVirtualYc(nativePath(target), number, uid)
+                        }
+                    }
+                    3 -> MaterialAlertDialogBuilder(activity)
                         .setMessage(activity.getString(R.string.yc_manager_confirm_delete, file.nameWithoutExtension))
                         .setPositiveButton(android.R.string.ok) { _, _ ->
                             if (!canModify(file) || !file.delete()) error(activity)

@@ -320,6 +320,25 @@ TEST_CASE("Virtual YC generation preserves the verified diagnostic profiles", "[
     CHECK_FALSE(MakeVirtualYcTag(82, invalid_uid));
 }
 
+TEST_CASE("Virtual YC duplication retains the aura with an independent UID", "[core][nfc][raw]") {
+    using namespace Service::NFC;
+    constexpr std::array<u8, 7> source_uid{4, 1, 2, 3, 4, 5, 6};
+    constexpr std::array<u8, 7> copy_uid{4, 6, 5, 4, 3, 2, 1};
+    for (const u16 number : {0, 82, 97, 999, 0x1234}) {
+        const auto source = MakeVirtualYcTag(number, source_uid);
+        REQUIRE(source);
+        const auto aura = GetVirtualYcAura(*source);
+        REQUIRE(aura == number);
+        const auto copy = MakeVirtualYcTag(*aura, copy_uid);
+        REQUIRE(copy);
+        CHECK(copy != source);
+        CHECK(GetVirtualYcAura(*copy) == number);
+        CHECK(GetVirtualYcAura(*source) == number);
+        CHECK((*copy)[1] == copy_uid[1]);
+        CHECK((*source)[1] == source_uid[1]);
+    }
+}
+
 TEST_CASE("All YWB2 master numbers survive a persisted synthetic consumption cycle",
           "[core][nfc][raw]") {
     using namespace Service::NFC;
