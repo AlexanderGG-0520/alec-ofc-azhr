@@ -715,3 +715,24 @@ jobs:
               --prerelease
           fi
           gh release upload "$VERSION" release-assets/* --clobber
+
+  publish-pacman:
+    name: Dispatch signed Arch Linux distribution
+    needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Start pacman distribution for the exact published tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^yw-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/tags/$VERSION" | jq -e --arg version "$VERSION" '.draft == false and .tag_name == $version' >/dev/null
+          gh workflow run yw-pacman-repo.yml --repo "$GH_REPO" --ref integration/yw -f "version=$VERSION"
+          echo "Dispatched signed pacman distribution for $VERSION (Pages deployment is tracked in its own workflow)." >> "$GITHUB_STEP_SUMMARY"

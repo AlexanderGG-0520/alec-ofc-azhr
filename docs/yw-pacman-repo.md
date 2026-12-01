@@ -19,7 +19,7 @@ The workflow fails closed if no signing key is configured. The private key is us
 ## Publishing
 
 - A change to the package files, workflow, or `.github/pacman-repo-trigger/**` on `integration/yw` starts a build of the newest published version (including prereleases).
-- Publishing a new GitHub Release starts a build (workflow is also present on the default branch `master`).
+- A GitHub Release published outside Actions can start a build through the `release: published` event (workflow also exists on `master`). Releases published using `GITHUB_TOKEN` do not emit a new workflow run for that event. Both normal publication and verified-payload publication explicitly dispatch `yw-pacman-repo.yml` on `integration/yw`, passing the exact published tag via `version`. The dispatch job runs only after publication succeeds; no dispatch occurs during dry-run. A failed dispatch can be retried separately without republishing the release.
 - **Actions → Azahar YW pacman repository → Run workflow** runs it manually from `master` or `integration/yw`. Set `version` to a published tag (for example `yw-v0.5.1`), or leave it empty to select the newest published version.
 
 The workflow builds as an unprivileged user from the exact published tag commit on the selected release branch. Missing branches, invalid releases, and tags not contained in the release branch fail closed; the development branch is never used as the package source. The source repository is public, but the workflow still uses the local checkout to ensure the package corresponds to the selected commit. The workflow signs the package, creates the `azahar-yw.db` / `azahar-yw.files` databases and their detached signatures, and publishes the package plus public key. The Pages deployment is only attempted after all prior steps succeed.
@@ -46,3 +46,7 @@ Server = https://alexandergg-0520.github.io/alec-ofc-azhr/pacman/$arch
 Then run `sudo pacman -Syu` followed by `sudo pacman -S azahar-yw-git`. **Never** change `SigLevel` to `Never` as a workaround.
 
 Only **x86_64** binaries are published by this workflow. The existing PKGBUILD remains available at `packaging/aur/` for development source builds; the signed binary workflow overrides its source to the published release commit.
+
+## Publish a verified dry-run without rebuilding
+
+On a release branch containing `.github/workflows/yw-publish-verified.yml`, push a dedicated commit adding only `.github/publish-verified/yw-vX.Y.Z.json`. Use a successful, non-publishing all-target run of `yw-release.yml` for the same branch, and its unexpired verified-release-payload artifact. The marker has four string fields: `dry_run_id`, `dry_sha`, `artifact_id`, and `artifact_sha256` (64 lowercase hexadecimal digits, without the sha256 prefix). The workflow verifies provenance, checksums, expected files, upload digests and the release tag before dispatching Arch distribution. It does not rebuild the desktop/Android assets. Arch distribution is a separate signed package build because the current dry-run does not export a reusable Arch package. Do not use a normal release-trigger marker to publish a verified payload.
