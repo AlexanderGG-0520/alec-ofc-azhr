@@ -1,0 +1,123 @@
+name: Deploy existing signed Arch v0.6.0 payload (no rebuild)
+
+on:
+  push:
+    branches: [release/yw-v0.6.0]
+    paths: [.github/workflows/yw-recover-pacman-v0.6.0.yml]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: azahar-yw-pacman-publish
+  cancel-in-progress: false
+
+jobs:
+  verify-and-stage:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: '46548833164'
+      ARTIFACT_ID: '15440574242'
+      ARTIFACT_SHA256: f70875626c10fac78955846d098869e81d1827de75b56057bae1b858f722c5b1
+      VERSION: yw-v0.6.0
+      SOURCE_SHA: 254cabed2dd77f5942971d6e922548e9a5adbc12
+      PACKAGE: azahar-yw-git-0.6.0.r0.g254cabed2-1-x86_64.pkg.tar.zst
+    steps:
+      - name: Verify provenance and recover the already signed Pages payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GH_REPO" == "AlexanderGG-0520/alec-ofc-azhr" ]]
+          gh api "repos/$GH_REPO/releases/tags/$VERSION" | jq -e --arg tag "$VERSION" '.tag_name == $tag and .draft == false' >/dev/null
+          gh api "repos/$GH_REPO/git/ref/tags/$VERSION" --jq '.object.sha' | grep -Fx "$SOURCE_SHA"
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" | jq -e '.head_branch == "release/yw-v0.6.0" and .path == ".github/workflows/yw-pacman-repo.yml" and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" | jq -e '
+            ([.jobs[] | select(.name == "Build Arch x86_64 package" and .conclusion == "success")] | length) == 1 and
+            ([.jobs[] | select(.name == "Sign repository and stage Pages" and .conclusion == "success")] | length) == 1 and
+            ([.jobs[] | select(.name == "Publish pacman repository to GitHub Pages" and .conclusion == "skipped")] | length) == 1
+          ' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts?per_page=100" | jq -e --arg id "$ARTIFACT_ID" --arg digest "sha256:$ARTIFACT_SHA256" '
+            [.artifacts[] | select((.id | tostring) == $id and .name == "github-pages" and .digest == $digest and .expired == false)] | length == 1
+          ' >/dev/null
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/pages.zip"
+          printf '%s  %s\n' "$ARTIFACT_SHA256" "$RUNNER_TEMP/pages.zip" | sha256sum --strict -c
+          python3 - <<'PY'
+          import os, pathlib, zipfile, tarfile, shutil
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          package = os.environ["PACKAGE"]
+          allowed = {"index.html", ".nojekyll", "pacman-repo-key.asc"}
+          allowed |= {"pacman/x86_64/" + n for n in (
+              package, package + ".sig", "azahar-yw.db", "azahar-yw.db.sig",
+              "azahar-yw.files", "azahar-yw.files.sig", "azahar-yw.db.tar.gz",
+              "azahar-yw.db.tar.gz.sig", "azahar-yw.files.tar.gz", "azahar-yw.files.tar.gz.sig",
+          )}
+          seen = set()
+          with zipfile.ZipFile(temp / "pages.zip") as z:
+              assert z.namelist() == ["artifact.tar"]
+              with z.open("artifact.tar") as stream, (temp / "artifact.tar").open("xb") as out:
+                  shutil.copyfileobj(stream, out)
+          site = pathlib.Path("site")
+          site.mkdir()
+          with tarfile.open(temp / "artifact.tar") as archive:
+              for m in archive:
+                  name = m.name.removeprefix("./")
+                  if m.isdir():
+                      assert name.rstrip("/") in ("", ".", "pacman", "pacman/x86_64")
+                      continue
+                  assert m.isfile() and name in allowed and name not in seen, name
+                  seen.add(name)
+                  assert 0 <= m.size <= 200 * 1024 * 1024
+                  out = site / name
+                  out.parent.mkdir(parents=True, exist_ok=True)
+                  with archive.extractfile(m) as src, out.open("xb") as dst:
+                      shutil.copyfileobj(src, dst)
+          assert seen == allowed
+          PY
+      - name: Check signatures, database and embedded version before deploying
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$(mktemp -d)"
+          chmod 700 "$GNUPGHOME"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          gpg --batch --import site/pacman-repo-key.asc
+          cd site/pacman/x86_64
+          gpg --batch --verify "$PACKAGE.sig" "$PACKAGE"
+          gpg --batch --verify azahar-yw.db.sig azahar-yw.db
+          gpg --batch --verify azahar-yw.files.sig azahar-yw.files
+          tar -xOzf azahar-yw.db --wildcards '*/desc' > "$RUNNER_TEMP/desc"
+          grep -Fx "$PACKAGE" "$RUNNER_TEMP/desc"
+          grep -Fx "$(sha256sum "$PACKAGE" | cut -d ' ' -f1)" "$RUNNER_TEMP/desc"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd binutils
+          tar --zstd -xOf "$PACKAGE" .PKGINFO > "$RUNNER_TEMP/pkginfo"
+          grep -Fx 'pkgver = 0.6.0.r0.g254cabed2-1' "$RUNNER_TEMP/pkginfo"
+          tar --zstd -xOf "$PACKAGE" usr/lib/azahar-yw/azahar > "$RUNNER_TEMP/azahar"
+          strings -a "$RUNNER_TEMP/azahar" > "$RUNNER_TEMP/azahar-strings"
+          grep -Fx "$VERSION" "$RUNNER_TEMP/azahar-strings"
+          echo "Verified existing signed package and embedded release-tag string. No compilation." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    name: Deploy recovered signed pacman repository
+    needs: verify-and-stage
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: azahar-yw-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
