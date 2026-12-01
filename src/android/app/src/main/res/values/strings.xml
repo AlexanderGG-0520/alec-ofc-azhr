@@ -1138,6 +1138,7 @@
     <string name="yc_manager_eject">Eject chip</string>
     <string name="yc_manager_insert">Insert selected</string>
     <string name="yc_manager_rename">Rename</string>
+    <string name="yc_manager_duplicate">Duplicate</string>
     <string name="yc_manager_delete">Delete</string>
     <string name="yc_manager_name">Chip name</string>
     <string name="yc_manager_search">Choose Yo-ki</string>
