@@ -1,0 +1,121 @@
+name: Publish verified YW v0.6.0 payload (no rebuild)
+
+on:
+  push:
+    branches: [release/yw-v0.6.0]
+    paths: [.github/workflows/yw-publish-verified-v0.6.0.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: yw-publish-verified-v0.6.0
+  cancel-in-progress: false
+
+jobs:
+  publish-verified:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: yw-v0.6.0
+      DRY_SHA: 254cabed2dd77f5942971d6e922548e9a5adbc12
+      DRY_RUN_ID: '46537246700'
+      ARTIFACT_ID: '15439281794'
+      ARTIFACT_SHA256: d713d8a36d08114c4615930f3b2ce93d99242ea6f32af71c1bacc34523d465af
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 254cabed2dd77f5942971d6e922548e9a5adbc12
+          fetch-depth: 0
+      - name: Validate dry-run provenance and obtain exact payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GH_REPO" == "AlexanderGG-0520/alec-ofc-azhr" ]]
+          [[ "$(git rev-parse HEAD)" == "$DRY_SHA" ]]
+          gh api "repos/$GH_REPO/actions/runs/$DRY_RUN_ID" > "$RUNNER_TEMP/dry-run.json"
+          jq -e --arg sha "$DRY_SHA" --arg branch "release/$VERSION" '
+            .head_sha == $sha and .head_branch == $branch and
+            .path == ".github/workflows/yw-release.yml" and
+            .status == "completed" and .conclusion == "success"
+          ' "$RUNNER_TEMP/dry-run.json"
+          gh api "repos/$GH_REPO/actions/runs/$DRY_RUN_ID/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
+          jq -e '
+            ([.jobs[] | select(.name == "verify-assets" and .conclusion == "success")] | length) == 1 and
+            ([.jobs[] | select(.name == "publish" and .conclusion == "skipped")] | length) == 1
+          ' "$RUNNER_TEMP/jobs.json"
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID" > "$RUNNER_TEMP/artifact.json"
+          jq -e --arg name "azahar-$VERSION-verified-release-payload" --arg digest "sha256:$ARTIFACT_SHA256" --arg run "$DRY_RUN_ID" '
+            .name == $name and .expired == false and .digest == $digest and
+            (.workflow_run.id | tostring) == $run
+          ' "$RUNNER_TEMP/artifact.json"
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/payload.zip"
+          printf '%s  %s\n' "$ARTIFACT_SHA256" "$RUNNER_TEMP/payload.zip" | sha256sum --strict -c
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re, shutil, zipfile
+          version = os.environ["VERSION"]
+          prefix = "azahar-" + version
+          assets = {prefix + suffix for suffix in (
+              "-windows-msys2-installer.exe", "-windows-msys2.zip",
+              "-macos-universal.zip", "-android-arm64.apk",
+              "-linux-appimage.AppImage", "-linux-appimage-wayland.AppImage",
+          )}
+          expected = assets | {"SHA256SUMS.txt"}
+          dest = pathlib.Path("release-assets")
+          dest.mkdir(exist_ok=False)
+          with zipfile.ZipFile(pathlib.Path(os.environ["RUNNER_TEMP"]) / "payload.zip") as z:
+              entries = z.infolist()
+              assert len(entries) == len(expected) and {e.filename for e in entries} == expected
+              for entry in entries:
+                  assert not entry.is_dir() and 0 < entry.file_size <= 2 * 1024**3
+                  assert (entry.external_attr >> 16) & 0o170000 != 0o120000
+                  with z.open(entry) as src, (dest / entry.filename).open("xb") as out:
+                      shutil.copyfileobj(src, out)
+          hashes = {}
+          for line in (dest / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines():
+              match = re.fullmatch(r"([a-f0-9]{64}) [ *](.+)", line)
+              assert match and match[2] in assets and match[2] not in hashes
+              hashes[match[2]] = match[1]
+          assert hashes.keys() == assets
+          for name, digest in hashes.items():
+              with (dest / name).open("rb") as file:
+                  assert hashlib.file_digest(file, "sha256").hexdigest() == digest, name
+              print(digest, name)
+          PY
+      - name: Create draft, verify all uploaded assets, then publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "docs/releases/$VERSION.md"
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$VERSION\") | .id" > "$RUNNER_TEMP/existing"
+          test ! -s "$RUNNER_TEMP/existing"
+          test -z "$(git ls-remote --tags origin "refs/tags/$VERSION")"
+          gh release create "$VERSION" release-assets/* \
+            --target "$DRY_SHA" --title "Azahar YW Compatibility Fork ${VERSION#yw-}" \
+            --notes-file "docs/releases/$VERSION.md" --draft --prerelease
+          release_id="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$VERSION\" and .draft == true) | .id")"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$release_id" > "$RUNNER_TEMP/draft.json"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          dest = pathlib.Path("release-assets")
+          release = json.loads((pathlib.Path(os.environ["RUNNER_TEMP"]) / "draft.json").read_text())
+          assert release["draft"] and release["prerelease"]
+          assert release["tag_name"] == os.environ["VERSION"]
+          assert release["target_commitish"] == os.environ["DRY_SHA"]
+          local = {f.name: f for f in dest.iterdir()}
+          assets = release["assets"]
+          assert len(assets) == len(local) and {a["name"] for a in assets} == local.keys()
+          for asset in assets:
+              f = local[asset["name"]]
+              with f.open("rb") as stream:
+                  digest = hashlib.file_digest(stream, "sha256").hexdigest()
+              assert asset["state"] == "uploaded" and asset["size"] == f.stat().st_size
+              assert asset["digest"] == "sha256:" + digest, asset["name"]
+          PY
+          gh release edit "$VERSION" --draft=false --prerelease
+          gh api "repos/$GH_REPO/releases/$release_id" --jq '{tag_name,draft,prerelease,html_url}'
+          gh api "repos/$GH_REPO/git/ref/tags/$VERSION" --jq '.object.sha' | grep -Fx "$DRY_SHA"
+          echo "Published $VERSION from dry-run $DRY_RUN_ID, artifact $ARTIFACT_ID; no rebuild." >> "$GITHUB_STEP_SUMMARY"
