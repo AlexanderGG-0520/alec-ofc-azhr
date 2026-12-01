@@ -78,7 +78,10 @@ jobs:
                   out.parent.mkdir(parents=True, exist_ok=True)
                   with archive.extractfile(m) as src, out.open("xb") as dst:
                       shutil.copyfileobj(src, dst)
-          assert seen == allowed
+          # Pages upload may omit the hidden .nojekyll marker. It is not a
+          # signed repository file; all package/database/signature files are required.
+          assert allowed - {".nojekyll"} <= seen <= allowed, (allowed - seen, seen - allowed)
+          (site / ".nojekyll").touch(exist_ok=True)
           PY
       - name: Check signatures, database and embedded version before deploying
         shell: bash
