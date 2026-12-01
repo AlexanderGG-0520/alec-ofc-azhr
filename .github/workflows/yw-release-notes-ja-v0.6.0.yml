@@ -1,0 +1,51 @@
+name: Add Japanese notes to published YW v0.6.0
+
+on:
+  push:
+    branches: [release/yw-v0.6.0]
+    paths: [.github/workflows/yw-release-notes-ja-v0.6.0.yml]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yw-publish-verified-v0.6.0
+  cancel-in-progress: false
+
+jobs:
+  update-notes:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Append Japanese release notes without changing tag or assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GH_REPO" == "AlexanderGG-0520/alec-ofc-azhr" ]]
+          gh api "repos/$GH_REPO/releases/464121697" > "$RUNNER_TEMP/before.json"
+          python3 - <<'PY'
+          import json, os, pathlib
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          before = json.loads((temp / "before.json").read_text())
+          assert before["tag_name"] == "yw-v0.6.0" and not before["draft"] and before["prerelease"]
+          body = pathlib.Path("docs/releases/yw-v0.6.0.md").read_text()
+          english, marker, japanese = body.partition("\n---\n\n## 日本語\n")
+          assert marker and japanese.strip()
+          assert before["body"].rstrip() in (english.rstrip(), body.rstrip()), "Existing notes changed; refusing overwrite"
+          (temp / "notes.json").write_text(json.dumps({"body": body}, ensure_ascii=False))
+          PY
+          gh api --method PATCH "repos/$GH_REPO/releases/464121697" --input "$RUNNER_TEMP/notes.json" > "$RUNNER_TEMP/after.json"
+          python3 - <<'PY'
+          import json, os, pathlib
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          before = json.loads((temp / "before.json").read_text())
+          after = json.loads((temp / "after.json").read_text())
+          assert after["body"] == pathlib.Path("docs/releases/yw-v0.6.0.md").read_text()
+          for key in ("id", "tag_name", "target_commitish", "draft", "prerelease", "name"):
+              assert before[key] == after[key], key
+          assert sorted((a["id"], a["name"], a["digest"]) for a in before["assets"]) == sorted((a["id"], a["name"], a["digest"]) for a in after["assets"])
+          print(after["html_url"])
+          PY
