@@ -92,6 +92,64 @@ def serve(listener, stop, observations, delays):
                 record["host_error"] = str(exc)
 
 
+def serve_extended(listener, stop, observed):
+    """Independent per-peer workers; the A and B sockets are live concurrently."""
+    listener.settimeout(0.25)
+    workers = []
+
+    def handle(peer):
+        with peer:
+            peer.settimeout(10)
+            try:
+                command = peer.recv(1)
+                if command not in (b"A", b"B", b"X", b"R"):
+                    return
+                key = command.decode("ascii")
+                row = {"command": key, "echo": False, "eof_sent": False}
+                observed.append(row)
+                if command == b"X":
+                    peer.shutdown(socket.SHUT_WR)
+                    row["eof_sent"] = True
+                else:
+                    if command == b"A" and stop.wait(0.4):
+                        return
+                    peer.sendall(command)
+                    row["echo"] = True
+                row["guest_closed"] = peer.recv(1) == b""
+            except OSError as exc:
+                if "row" in locals():
+                    row["error"] = str(exc)
+
+    while not stop.is_set():
+        try:
+            peer, _ = listener.accept()
+        except socket.timeout:
+            continue
+        worker = threading.Thread(target=handle, args=(peer,), daemon=True)
+        worker.start()
+        workers.append(worker)
+    for worker in workers:
+        worker.join(timeout=2)
+
+
+def check_extended(text, observed):
+    patterns = {
+        "dns": r"^extended dns_result=0 loopback=1$",
+        "parallel": r"^extended parallel=1 received_mask=3$",
+        "eof": r"^extended eof=1 recv=0 errno=0$",
+        "recovery": r"^extended recovery=1$",
+    }
+    results = {name: bool(re.search(pattern, text, re.M))
+               for name, pattern in patterns.items()}
+    rows = {row["command"]: row for row in observed}
+    host_ok = (len(observed) == 4 and set(rows) == {"A", "B", "X", "R"}
+               and all(rows[k]["echo"] for k in ("A", "B", "R"))
+               and rows["X"]["eof_sent"])
+    # Local DNS can differ from real DNS; report it independently.
+    return {"checks": results, "host": observed,
+            "passed": host_ok and all(results.values())}
+
+
 def check_guest(text, observations, delays):
     # Do not assume the physical 3DS SO_ERROR ABI; retain the exact guest values.
     matches = re.findall(r"^(refused|echo) #(\d+) connect=(-?\d+) errno=(\d+) "
@@ -153,6 +211,7 @@ def main():
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--timeout", type=int, default=150)
     p.add_argument("--response-profile", choices=PROFILES, default="baseline")
+    p.add_argument("--extended", action="store_true")
     a = p.parse_args()
     root, out, guest = a.work.resolve(), a.out.resolve(), a.guest.resolve()
     root.mkdir(parents=True, exist_ok=False)
@@ -174,18 +233,27 @@ def main():
         encoding="utf-8")
     stop = threading.Event()
     observations = []
+    extended_observations = []
     delays = PROFILES[a.response_profile]
     log = sdmc / "soc-guest-probe.log"
     guest_text = ""
-    with socket.socket() as refused, socket.socket() as echo:
+    with socket.socket() as refused, socket.socket() as echo, socket.socket() as extended_listener:
         refused.bind(("127.0.0.1", 0))
         echo.bind(("127.0.0.1", 0))
         echo.listen(8)
+        extended_listener.bind(("127.0.0.1", 0))
+        extended_listener.listen(8)
+        extra_port = f" {extended_listener.getsockname()[1]}" if a.extended else ""
         (sdmc / "soc-probe.cfg").write_text(
-            f"127.0.0.1 {refused.getsockname()[1]} {echo.getsockname()[1]}\n",
+            f"127.0.0.1 {refused.getsockname()[1]} {echo.getsockname()[1]}{extra_port}\n",
             encoding="ascii")
         worker = threading.Thread(target=serve, args=(echo, stop, observations, delays), daemon=True)
         worker.start()
+        extended_worker = threading.Thread(target=serve_extended,
+                                           args=(extended_listener, stop, extended_observations),
+                                           daemon=True)
+        if a.extended:
+            extended_worker.start()
         env = os.environ.copy()
         if not WINDOWS:
             # Some AppImage launchers change the working directory. Preserve an isolated
@@ -230,6 +298,8 @@ def main():
                     proc.wait(timeout=10)
             stop.set()
             worker.join(timeout=4)
+            if a.extended:
+                extended_worker.join(timeout=10)
             if log.exists():
                 guest_text = log.read_text(encoding="utf-8", errors="replace")
             (out / "soc-guest-probe.log").write_text(guest_text, encoding="utf-8")
@@ -237,6 +307,9 @@ def main():
                 shutil.copyfile(p, out / p.name)
     result = check_guest(guest_text, observations, delays)
     result["response_profile"] = a.response_profile
+    if a.extended:
+        result["extended"] = check_extended(guest_text, extended_observations)
+        result["passed"] = result["passed"] and result["extended"]["passed"]
     result["emulator_exit_code"] = proc.returncode if proc is not None else None
     if not result["complete"]:
         print("Guest did not complete; emulator console tail:", flush=True)

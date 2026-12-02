@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <malloc.h>
+#include <netdb.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -87,17 +88,132 @@ static void attempt(const struct in_addr address, unsigned port, const char *sce
     close(fd);
 }
 
+// Establish a nonblocking connection without consuming SO_ERROR more than once.
+static int open_peer(struct in_addr address, unsigned port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        close(fd);
+        return -1;
+    }
+    struct sockaddr_in peer = {0};
+    peer.sin_family = AF_INET;
+    peer.sin_addr = address;
+    peer.sin_port = htons((unsigned short)port);
+    int rc = connect(fd, (struct sockaddr *)&peer, sizeof(peer));
+    int ce = rc < 0 ? errno : 0;
+    if (rc != 0 && ce != EINPROGRESS && ce != EWOULDBLOCK && ce != EALREADY) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int check_connected(int fd, short events) {
+    int error = -1;
+    socklen_t len = sizeof(error);
+    return (events & POLLOUT) && !(events & (POLLERR | POLLHUP | POLLNVAL)) &&
+           getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) == 0 && error == 0;
+}
+
+static int wait_connected(int fd) {
+    struct pollfd p = {.fd = fd, .events = POLLOUT};
+    return fd >= 0 && poll(&p, 1, 4000) > 0 && check_connected(fd, p.revents);
+}
+
+static void extended(struct in_addr address, unsigned port) {
+    struct addrinfo hints = {0}, *answers = NULL;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    int dns = getaddrinfo("localhost", NULL, &hints, &answers);
+    int loopback = 0;
+    if (dns == 0) {
+        for (struct addrinfo *it = answers; it; it = it->ai_next) {
+            if (it->ai_family == AF_INET && it->ai_addrlen >= sizeof(struct sockaddr_in)) {
+                const struct sockaddr_in *a = (const struct sockaddr_in *)it->ai_addr;
+                if ((ntohl(a->sin_addr.s_addr) >> 24) == 127) loopback = 1;
+            }
+        }
+    }
+    if (answers) freeaddrinfo(answers);
+    report("extended dns_result=%d loopback=%d", dns, loopback);
+
+    int a = open_peer(address, port), b = open_peer(address, port);
+    int parallel = 0, received_mask = 0;
+    if (a >= 0 && b >= 0) {
+        struct pollfd fds[2] = {{.fd=a, .events=POLLOUT}, {.fd=b, .events=POLLOUT}};
+        int connected = 0;
+        for (int round = 0; round < 2 && connected != 3; ++round) {
+            if (poll(fds, 2, 4000) <= 0) break;
+            for (int i = 0; i < 2; ++i) {
+                if (!(connected & (1 << i)) && fds[i].revents &&
+                    check_connected(fds[i].fd, fds[i].revents)) {
+                    connected |= 1 << i;
+                    fds[i].events = 0;
+                }
+            }
+        }
+        if (connected == 3 && send(a, "A", 1, 0) == 1 && send(b, "B", 1, 0) == 1) {
+            fds[0] = (struct pollfd){.fd=a, .events=POLLIN};
+            fds[1] = (struct pollfd){.fd=b, .events=POLLIN};
+            // The host leaves both peers open until the guest closes them.
+            // Each response has a different byte so misrouting cannot pass.
+            for (int round = 0; round < 4 && received_mask != 3; ++round) {
+                if (poll(fds, 2, 4000) <= 0) break;
+                for (int i = 0; i < 2; ++i) {
+                    if (!(received_mask & (1 << i)) && (fds[i].revents & POLLIN)) {
+                        char byte = 0;
+                        if (recv(fds[i].fd, &byte, 1, 0) == 1 && byte == 'A' + i) {
+                            received_mask |= 1 << i;
+                            fds[i].events = 0;
+                        }
+                    }
+                }
+            }
+            parallel = received_mask == 3;
+        }
+    }
+    if (a >= 0) close(a);
+    if (b >= 0) close(b);
+    report("extended parallel=%d received_mask=%d", parallel, received_mask);
+
+    int fd = open_peer(address, port);
+    int eof = 0, read_result = -2, read_error = 0;
+    if (wait_connected(fd) && send(fd, "X", 1, 0) == 1) {
+        struct pollfd p = {.fd=fd, .events=POLLIN};
+        if (poll(&p, 1, 4000) > 0) {
+            char byte;
+            read_result = recv(fd, &byte, 1, 0);
+            read_error = read_result < 0 ? errno : 0;
+            eof = read_result == 0;
+        }
+    }
+    if (fd >= 0) close(fd);
+    report("extended eof=%d recv=%d errno=%d", eof, read_result, read_error);
+
+    fd = open_peer(address, port);
+    int recovered = 0;
+    if (wait_connected(fd) && send(fd, "R", 1, 0) == 1) {
+        struct pollfd p = {.fd=fd, .events=POLLIN};
+        char byte = 0;
+        recovered = poll(&p, 1, 4000) > 0 && recv(fd, &byte, 1, 0) == 1 && byte == 'R';
+    }
+    if (fd >= 0) close(fd);
+    report("extended recovery=%d", recovered);
+}
+
 int main(void) {
     gfxInitDefault();
     consoleInit(GFX_TOP, NULL);
     log_file = fopen("sdmc:/soc-guest-probe.log", "w");
     char ip[64];
-    unsigned refused_port, echo_port;
+    unsigned refused_port, echo_port, extended_port = 0;
     FILE *config = fopen("sdmc:/soc-probe.cfg", "r");
     struct in_addr address;
-    const int parsed = config ? fscanf(config, "%63s %u %u", ip, &refused_port, &echo_port) : 0;
+    const int parsed = config ? fscanf(config, "%63s %u %u %u", ip, &refused_port, &echo_port, &extended_port) : 0;
     if (config) fclose(config);
-    if (parsed != 3 || refused_port == 0 || refused_port > 65535 ||
+    if ((parsed != 3 && parsed != 4) || extended_port > 65535 || refused_port == 0 || refused_port > 65535 ||
         echo_port == 0 || echo_port > 65535 || inet_pton(AF_INET, ip, &address) != 1) {
         report("Expected soc-probe.cfg: IPv4 refused_port echo_port");
     } else {
@@ -114,6 +230,7 @@ int main(void) {
                     attempt(address, refused_port, "refused", i);
                     attempt(address, echo_port, "echo", i);
                 }
+                if (extended_port != 0) extended(address, extended_port);
                 socExit();
             }
             free(buffer);

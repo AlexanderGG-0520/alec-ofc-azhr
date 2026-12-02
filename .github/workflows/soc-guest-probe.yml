@@ -1,11 +1,6 @@
 name: SOC guest probe build
 on:
-  push:
-    branches:
-      - diagnostics/yw-v0.6.1-soc-simulation
-    paths:
-      - 'tools/soc-guest-probe/**'
-      - '.github/workflows/soc-guest-probe.yml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read

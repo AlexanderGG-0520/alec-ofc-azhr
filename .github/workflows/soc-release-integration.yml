@@ -4,14 +4,17 @@ on:
     branches:
       - diagnostics/yw-v0.6.1-soc-simulation
     paths:
-      - tools/soc-guest-probe/run_release.py
+      - 'tools/soc-guest-probe/**'
       - .github/workflows/soc-release-integration.yml
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 jobs:
+  guest:
+    uses: ./.github/workflows/soc-guest-probe.yml
   integration:
+    needs: guest
     strategy:
       fail-fast: false
       matrix:
@@ -26,8 +29,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: soc-guest-probe
-          run-id: '46916527460'
-          github-token: ${{ github.token }}
           path: guest
       - name: Linux display dependencies
         if: runner.os == 'Linux'
@@ -36,10 +37,10 @@ jobs:
           sudo apt-get install -y xvfb xauth libgl1-mesa-dri libopengl0 libegl1 libglx0 libxcb-cursor0 libxkbcommon-x11-0 libpipewire-0.3-0
       - name: Run Linux release through real guest IPC
         if: runner.os == 'Linux'
-        run: xvfb-run -a python tools/soc-guest-probe/run_release.py --guest guest/soc-guest-probe.3dsx --work probe-work --out probe-results --response-profile mixed
+        run: xvfb-run -a python tools/soc-guest-probe/run_release.py --guest guest/soc-guest-probe.3dsx --work probe-work --out probe-results --response-profile mixed --extended
       - name: Run Windows release through real guest IPC
         if: runner.os == 'Windows'
-        run: python tools/soc-guest-probe/run_release.py --guest guest/soc-guest-probe.3dsx --work probe-work --out probe-results --response-profile mixed
+        run: python tools/soc-guest-probe/run_release.py --guest guest/soc-guest-probe.3dsx --work probe-work --out probe-results --response-profile mixed --extended
       - uses: actions/upload-artifact@v4
         if: always()
         with:
