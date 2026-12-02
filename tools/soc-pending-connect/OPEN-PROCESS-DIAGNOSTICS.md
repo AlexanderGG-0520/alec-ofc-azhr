@@ -1,0 +1,7 @@
+# OpenProcess and mapping diagnostics
+
+In the maintainer's 2026-12-03 runtime log, there are three groups of ten OpenProcess failures (0xD9001818). Each group precedes a MapProcessMemoryEx failure with destination pseudo-handle 0xFFFF8001 and source handle 0, a CloseHandle(0) failure, and two unmapped writes. This is evidence of a failed guest lookup followed by invalid-handle use, not proof of which process is missing. The previously logged OpenProcess details were restricted to another diagnostic title.
+
+Keep OpenProcess's exact error code and zero output handle. Log the missing PID at Debug, plus caller/target PID at Info when registration diagnostics are enabled. Do not duplicate this exact lookup miss as a generic Error. Other errors retain their existing severity. Mapping failures include decoded destination/source handle validity, virtual addresses and size; the guest result and existing capability policy are unchanged. Supplemental HOME-HANDOFF invalid-handle traces are Debug because the wrapper already emits the error, not a fatal host failure.
+
+This changes diagnostics, not the mapping behavior. No dummy processes, fabricated handles, broader extension permissions, or mappings are introduced. The guest's missing target must be identified before deciding whether any HLE process-model change is warranted. Existing FS and SOC fixes are preserved. The diagnostic workflow queues a newer run behind the current build to avoid discarding compiled cache entries.

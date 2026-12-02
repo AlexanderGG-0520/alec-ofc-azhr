@@ -8,6 +8,9 @@ on:
       - 'src/core/file_sys/**'
       - 'src/tests/core/file_sys/**'
       - src/tests/CMakeLists.txt
+      - src/core/hle/kernel/svc.cpp
+      - src/core/hle/kernel/svc_result_diagnostics.h
+      - src/tests/core/hle/kernel/level256_diagnostic.cpp
       - src/core/hle/service/soc/soc_u.cpp
       - src/core/hle/service/soc/soc_u.h
       - src/tests/core/hle/service/soc/soc_u_error.cpp
@@ -15,7 +18,8 @@ on:
   workflow_dispatch:
 concurrency:
   group: soc-windows-diagnostic-${{ github.ref }}
-  cancel-in-progress: true
+  # Let the active compile finish and save its cache before the next diagnostic run.
+  cancel-in-progress: false
 permissions:
   contents: read
   actions: read

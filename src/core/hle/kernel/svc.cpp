@@ -47,6 +47,7 @@
 #include "core/hle/kernel/shared_memory.h"
 #include "core/hle/kernel/svc.h"
 #include "core/hle/kernel/svc_wrapper.h"
+#include "core/hle/kernel/svc_result_diagnostics.h"
 #include "core/hle/kernel/thread.h"
 #include "core/hle/kernel/timer.h"
 #include "core/hle/kernel/vm_manager.h"
@@ -1021,8 +1022,18 @@ Result SVC::OpenProcess(Handle* out_handle, u32 process_id) {
     ClearOpenProcessOutput(*out_handle);
     std::shared_ptr<Process> process = kernel.GetProcessById(process_id);
     if (!process) {
-        // Result 0xd9001818 (process not found?)
-        return Result(24, ErrorModule::OS, ErrorSummary::WrongArgument, ErrorLevel::Permanent);
+        // Process enumeration can legitimately probe PIDs that are not present.
+        // Retain the guest failure and deterministic zero handle, with actionable PID context.
+        LOG_DEBUG(Kernel_SVC, "OpenProcess: target_pid={} not present; result=0x{:08X}",
+                  process_id, OpenProcessTargetNotFound.raw);
+        if (Settings::values.level256_registration_diagnostics_enabled.GetValue()) {
+            LOG_INFO(Kernel_SVC,
+                     "OpenProcess diagnostic: caller_pid={} target_pid={} target_present=false "
+                     "result=0x{:08X}",
+                     kernel.GetCurrentProcess()->process_id, process_id,
+                     OpenProcessTargetNotFound.raw);
+        }
+        return OpenProcessTargetNotFound;
     }
     return kernel.GetCurrentProcess()->handle_table.Create(out_handle, process);
 }
@@ -2696,7 +2707,18 @@ Result SVC::MapProcessMemoryEx(Handle dst_process_handle, u32 dst_address,
         static_cast<Handle>(request.destination_process_handle));
     const auto src_process = current_process->handle_table.Get<Process>(
         static_cast<Handle>(request.source_process_handle));
-    R_UNLESS(dst_process && src_process, ResultInvalidHandle);
+    if (!dst_process || !src_process) {
+        LOG_ERROR(Kernel_SVC,
+                  "MapProcessMemoryEx: invalid process handle; caller_pid={} "
+                  "destination_handle=0x{:08X} destination_valid={} destination_va=0x{:08X} "
+                  "source_handle=0x{:08X} source_valid={} source_va=0x{:08X} size=0x{:X} "
+                  "result=0x{:08X}",
+                  current_process->process_id, request.destination_process_handle,
+                  static_cast<bool>(dst_process), request.destination_address,
+                  request.source_process_handle, static_cast<bool>(src_process),
+                  request.source_address, mapped_size, ResultInvalidHandle.raw);
+        return ResultInvalidHandle;
+    }
 
     const auto memory_state = (request.flags & Luma3DS::MAP_PROCESS_MEMORY_EX_FLAG_PRIVATE) != 0
                                   ? MemoryState::Private
@@ -3434,7 +3456,9 @@ void SVC::CallSVC(u32 immediate) {
 
         const u32 out_r0 = GetReg(0);
         if (out_r0 == ResultInvalidHandle.raw && !(level256_plugin_context && immediate == 0x7D)) {
-            LOG_CRITICAL(
+            // A guest invalid-handle result is not a fatal emulator failure. The SVC
+            // wrapper already logs the error; retain supplemental context at Debug.
+            LOG_DEBUG(
                 Kernel_SVC,
                 "[HOME-HANDOFF] INVALID HANDLE SVC: svc=0x{:02X} name={} pid={} title={:016X} "
                 "thread={} pc=0x{:08X} in_r0=0x{:08X} in_r1=0x{:08X} "
@@ -3535,6 +3559,11 @@ void SVC::CallSVC(u32 immediate) {
 }
 
 bool SVC::ShouldLogSVCError(u32 svc_id, u32 raw_result) {
+    // The failed lookup is already logged by OpenProcess at Debug (or opt-in Info).
+    // Keep all other OpenProcess failures, such as handle allocation failure, at Error.
+    if (IsOpenProcessTargetNotFound(svc_id, raw_result)) {
+        return false;
+    }
     const auto process = kernel.GetCurrentProcess();
     const auto thread = kernel.GetCurrentThreadManager().GetCurrentThread();
     if (!process || !thread || !process->codeset ||
