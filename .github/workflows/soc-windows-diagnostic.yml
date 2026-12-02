@@ -1,0 +1,66 @@
+name: SOC Windows diagnostic build
+on:
+  push:
+    branches:
+      - diagnostics/yw-v0.6.1-soc-simulation
+    paths:
+      - src/core/hle/service/soc/soc_u.cpp
+      - .github/workflows/soc-windows-diagnostic.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      OS: windows
+      TARGET: msys2
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - name: Find existing release compiler cache
+        id: release_ccache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: bash .github/scripts/find-cross-release-ccache.sh yw-ccache-v1-windows-msys2
+      - name: Restore release compiler cache
+        if: steps.release_ccache.outputs.run_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: yw-ccache-v1-windows-msys2
+          run-id: ${{ steps.release_ccache.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ env.CCACHE_DIR }}
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: clang64
+          update: true
+          install: git make p7zip
+          pacboy: >-
+            toolchain:p ccache:p cmake:p ninja:p spirv-tools:p
+            qt6-base:p qt6-multimedia:p qt6-multimedia-wmf:p qt6-tools:p qt6-translations:p
+      - name: Prepare compiler cache
+        run: |
+          git config --global core.autocrlf input
+          ccache --set-config=max_size=750M
+          ccache --zero-stats
+      - name: Build and run existing tests
+        run: ./.ci/windows.sh
+      - name: Pack portable diagnostic build
+        run: ./.ci/pack.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: azahar-yw-v0.6.1-soc-diagnostic-windows
+          path: artifacts/*.zip
+          if-no-files-found: error
