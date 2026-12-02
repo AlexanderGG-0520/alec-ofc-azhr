@@ -26,8 +26,12 @@ jobs:
           Invoke-WebRequest -Uri 'https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip' -OutFile $zip
           Get-FileHash -Algorithm SHA256 $zip
           Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP/divert"
-          $driver = @(Get-ChildItem "$env:RUNNER_TEMP/divert" -Recurse -Filter WinDivert64.sys)
-          if ($driver.Count -ne 1) { throw 'Expected one x64 driver' }
+          # The x86 package can also contain a 64-bit driver; select the x64 DLL/driver pair.
+          $driver = @(Get-ChildItem "$env:RUNNER_TEMP/divert" -Recurse -File -Filter WinDivert64.sys | Where-Object { $_.Directory.Name -eq "x64" })
+          if ($driver.Count -ne 1) {
+            Get-ChildItem "$env:RUNNER_TEMP/divert" -Recurse -File | Select-Object -ExpandProperty FullName
+            throw "Expected exactly one driver inside the x64 directory; found $($driver.Count)"
+          }
           $signature = Get-AuthenticodeSignature $driver[0].FullName
           $signature | Format-List Status, SignerCertificate
           if ($signature.Status -ne 'Valid') { throw 'Driver signature verification failed' }
