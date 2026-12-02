@@ -4,11 +4,15 @@ on:
     branches:
       - diagnostics/yw-v0.6.1-soc-simulation
     paths:
+      - .ci/windows-soc-fast.sh
       - src/core/hle/service/soc/soc_u.cpp
       - src/core/hle/service/soc/soc_u.h
       - src/tests/core/hle/service/soc/soc_u_error.cpp
       - .github/workflows/soc-windows-diagnostic.yml
   workflow_dispatch:
+concurrency:
+  group: soc-windows-diagnostic-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
@@ -29,21 +33,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
-      - name: Find existing release compiler cache
-        id: release_ccache
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: bash .github/scripts/find-cross-release-ccache.sh yw-ccache-v1-windows-msys2
-      - name: Restore release compiler cache
-        if: steps.release_ccache.outputs.run_id != ''
-        continue-on-error: true
-        uses: actions/download-artifact@v7
-        with:
-          name: yw-ccache-v1-windows-msys2
-          run-id: ${{ steps.release_ccache.outputs.run_id }}
-          github-token: ${{ github.token }}
-          path: ${{ env.CCACHE_DIR }}
       - uses: msys2/setup-msys2@v2
         with:
           msystem: clang64
@@ -52,19 +41,59 @@ jobs:
           pacboy: >-
             toolchain:p ccache:p cmake:p ninja:p spirv-tools:p
             qt6-base:p qt6-multimedia:p qt6-multimedia-wmf:p qt6-tools:p qt6-translations:p
+      - name: Fingerprint installed toolchain
+        id: toolchain
+        run: |
+          pacman -Q | sort > diagnostic-packages.txt
+          clang --version
+          ccache --version
+          sha256sum "$(command -v clang)" "$(command -v clang++)"
+          fingerprint="$( { cat diagnostic-packages.txt; sha256sum "$(command -v clang)" "$(command -v clang++)"; } | sha256sum | cut -d' ' -f1)"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Restore diagnostic compiler cache
+        id: diagnostic_cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: windows-clang64-soc-fast-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            windows-clang64-soc-fast-v1-${{ steps.toolchain.outputs.fingerprint }}-
+            windows-clang64-soc-fast-v1-
       - name: Prepare compiler cache
         run: |
           git config --global core.autocrlf input
-          ccache --set-config=max_size=750M
+          ccache --set-config=max_size=1500M
+          ccache --show-config
+          ccache --show-stats --verbose
           ccache --zero-stats
-      - name: Build and run existing tests
-        run: ./.ci/windows.sh
+      - name: Configure and compile diagnostic build
+        id: compile
+        run: bash .ci/windows-soc-fast.sh
+      - name: Report compiler cache statistics
+        if: always() && steps.compile.outcome != 'skipped'
+        run: ccache --show-stats --verbose
+      - name: Save diagnostic compiler cache
+        if: always() && !cancelled() && steps.compile.outcome != 'skipped' && steps.toolchain.outputs.fingerprint != ''
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.diagnostic_cache.outputs.cache-primary-key }}
+      - name: Run existing regression tests
+        run: |
+          cd build
+          time ctest -VV -C Release --no-tests=error
+      - name: Bundle diagnostic build
+        run: |
+          cd build
+          time ninja bundle
+          strip -s bundle/*.exe
       - name: Pack portable diagnostic build
         run: ./.ci/pack.sh
       - uses: actions/upload-artifact@v7
         with:
           name: azahar-yw-v0.6.1-soc-diagnostic-windows
           path: artifacts/*.zip
+          compression-level: 0
           if-no-files-found: error
   candidate-integration:
     needs: windows
