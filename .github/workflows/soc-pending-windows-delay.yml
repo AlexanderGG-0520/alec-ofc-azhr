@@ -5,19 +5,27 @@ on:
       - diagnostics/yw-v0.6.1-soc-simulation
     paths:
       - tools/soc-pending-connect/windows_delay.py
+      - tools/soc-pending-connect/run_guest_delay.py
       - .github/workflows/soc-pending-windows-delay.yml
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   delay:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: soc-pending-connect-3dsx
+          run-id: '46974502519'
+          github-token: ${{ github.token }}
+          path: guest
       - name: Obtain official versioned WinDivert distribution
         shell: pwsh
         run: |
@@ -43,9 +51,17 @@ jobs:
         run: |
           python tools/soc-pending-connect/windows_delay.py "$env:WINDIVERT_DLL" | Tee-Object -FilePath delayed-windows.jsonl
           if ($LASTEXITCODE -ne 0) { throw 'Reproduction environment or controls failed' }
+      - name: Run published Azahar with delayed guest TCP connect
+        shell: pwsh
+        run: |
+          python tools/soc-pending-connect/run_guest_delay.py --dll "$env:WINDIVERT_DLL" --guest guest/soc-pending-connect.3dsx --work guest-work --out guest-results | Tee-Object -FilePath delayed-guest.jsonl
+          if ($LASTEXITCODE -ne 0) { throw 'Guest experiment or controls failed' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: soc-pending-windows-delay
-          path: delayed-windows.jsonl
+          path: |
+            delayed-windows.jsonl
+            delayed-guest.jsonl
+            guest-results/
           if-no-files-found: warn

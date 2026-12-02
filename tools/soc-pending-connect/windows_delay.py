@@ -19,8 +19,8 @@ spec = importlib.util.spec_from_file_location("probe", HERE / "probe.py")
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 
-def main():
-    dll_path = Path(sys.argv[1]).resolve()
+def run_delayed(dll_path, trial):
+    dll_path = Path(dll_path).resolve()
     if dll_path.name != "WinDivert.dll":
         raise ValueError("expected WinDivert.dll")
     with os.add_dll_directory(str(dll_path.parent)):
@@ -78,7 +78,7 @@ def main():
         try:
             # Native probe does not assert that early send must fail.
             # Its delay and echo controls must pass, otherwise inconclusive.
-            rc = probe.run("127.0.0.1", port, 5, 100, False)
+            rc = trial(port)
         finally:
             stop.set()
             lib.WinDivertShutdown(handle, 0)  # stop receiving, unblock worker
@@ -90,4 +90,4 @@ def main():
         return int(rc != 0 or bool(errors) or len(delays) < 10 or min(delays) < 100)
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_delayed(sys.argv[1], lambda port: probe.run("127.0.0.1", port, 5, 100, False)))
