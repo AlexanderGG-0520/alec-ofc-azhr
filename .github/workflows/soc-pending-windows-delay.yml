@@ -1,0 +1,47 @@
+name: SOC Windows handshake delay
+on:
+  push:
+    branches:
+      - diagnostics/yw-v0.6.1-soc-simulation
+    paths:
+      - tools/soc-pending-connect/windows_delay.py
+      - .github/workflows/soc-pending-windows-delay.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  delay:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Obtain official versioned WinDivert distribution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'WinDivert-2.2.2-A.zip'
+          Invoke-WebRequest -Uri 'https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip' -OutFile $zip
+          Get-FileHash -Algorithm SHA256 $zip
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP/divert"
+          $driver = @(Get-ChildItem "$env:RUNNER_TEMP/divert" -Recurse -Filter WinDivert64.sys)
+          if ($driver.Count -ne 1) { throw 'Expected one x64 driver' }
+          $signature = Get-AuthenticodeSignature $driver[0].FullName
+          $signature | Format-List Status, SignerCertificate
+          if ($signature.Status -ne 'Valid') { throw 'Driver signature verification failed' }
+          $dll = Join-Path $driver[0].DirectoryName 'WinDivert.dll'
+          if (!(Test-Path $dll)) { throw 'DLL missing' }
+          "WINDIVERT_DLL=$dll" >> $env:GITHUB_ENV
+      - name: Delay only test listener SYN-ACK on loopback
+        shell: pwsh
+        run: |
+          python tools/soc-pending-connect/windows_delay.py "$env:WINDIVERT_DLL" | Tee-Object -FilePath delayed-windows.jsonl
+          if ($LASTEXITCODE -ne 0) { throw 'Reproduction environment or controls failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soc-pending-windows-delay
+          path: delayed-windows.jsonl
+          if-no-files-found: warn
