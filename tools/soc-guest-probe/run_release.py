@@ -200,8 +200,12 @@ def main():
                 folder.mkdir()
                 (folder / "azahar-emu").symlink_to(target, target_is_directory=True)
                 env[key] = str(folder)
+            # The bundled LibreSSL cannot parse the runner's OpenSSL 3 configuration.
+            # This probe uses only local TCP, not TLS. Do not modify system config.
+            tls_config = root / "libressl-probe.cnf"
+            tls_config.write_text("# isolated loopback probe configuration\n", encoding="ascii")
             env.update(QT_QPA_PLATFORM="xcb", LIBGL_ALWAYS_SOFTWARE="1",
-                       APPIMAGE_EXTRACT_AND_RUN="1")
+                       APPIMAGE_EXTRACT_AND_RUN="1", OPENSSL_CONF=str(tls_config))
         proc = None
         try:
             with (out / "emulator-console.txt").open("wb") as console:
