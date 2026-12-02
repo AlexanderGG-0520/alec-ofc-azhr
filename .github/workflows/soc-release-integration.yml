@@ -33,7 +33,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libopengl0 libegl1 libglx0 libxcb-cursor0 libxkbcommon-x11-0
       - name: Run Linux release through real guest IPC
         if: runner.os == 'Linux'
         run: xvfb-run -a python tools/soc-guest-probe/run_release.py --guest guest/soc-guest-probe.3dsx --work probe-work --out probe-results
