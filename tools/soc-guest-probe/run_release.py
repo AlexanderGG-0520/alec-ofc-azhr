@@ -49,9 +49,9 @@ def prepare(root):
             raise RuntimeError(f"Expected one GUI executable, found {matches}")
         return matches[0], matches[0].parent
     archive.chmod(0o755)
-    subprocess.run([str(archive), "--appimage-extract"], cwd=root, check=True,
-                   stdout=subprocess.DEVNULL, timeout=120)
-    return root / "squashfs-root" / "AppRun", root
+    # Let the AppImage runtime provide APPDIR, APPIMAGE and its normal startup environment.
+    # Extract-and-run avoids requiring FUSE on hosted runners.
+    return archive, root
 
 
 def serve(listener, stop, counts):
@@ -88,7 +88,7 @@ def check_guest(text, echo_count):
         {r["iteration"] for r in group} == set(range(1, 6)) for group in (refused, echo))
     # A refused socket must not be reported as a completed successful connection.
     # Poll timeout or an unrelated error is inconclusive, not a passing refusal.
-    refusal_observed = all(
+    refusal_observed = len(refused) == 5 and all(
         (r["connect"] < 0 and r["poll"] == -2 and r["connect_errno"] != 0)
         or (r["poll"] > 0 and r["getsockopt"] == 0 and r["so_error"] != 0)
         for r in refused)
@@ -139,7 +139,20 @@ def main():
         worker.start()
         env = os.environ.copy()
         if not WINDOWS:
-            env.update(QT_QPA_PLATFORM="xcb", LIBGL_ALWAYS_SOFTWARE="1")
+            # Some AppImage launchers change the working directory. Preserve an isolated
+            # fallback XDG tree pointing at the same portable configuration and SD root.
+            for key, subdir, target in (
+                ("XDG_DATA_HOME", "xdg-data", user),
+                ("XDG_CONFIG_HOME", "xdg-config", user / "config"),
+                ("XDG_CACHE_HOME", "xdg-cache", user / "cache"),
+            ):
+                target.mkdir(exist_ok=True)
+                folder = root / subdir
+                folder.mkdir()
+                (folder / "azahar-emu").symlink_to(target, target_is_directory=True)
+                env[key] = str(folder)
+            env.update(QT_QPA_PLATFORM="xcb", LIBGL_ALWAYS_SOFTWARE="1",
+                       APPIMAGE_EXTRACT_AND_RUN="1")
         proc = None
         try:
             with (out / "emulator-console.txt").open("wb") as console:
@@ -170,6 +183,15 @@ def main():
             for p in (user / "log").glob("*.txt"):
                 shutil.copyfile(p, out / p.name)
     result = check_guest(guest_text, sum(counts))
+    result["emulator_exit_code"] = proc.returncode if proc is not None else None
+    if not result["complete"]:
+        print("Guest did not complete; emulator console tail:", flush=True)
+        console_path = out / "emulator-console.txt"
+        if console_path.exists():
+            print(console_path.read_text(encoding="utf-8", errors="replace")[-12000:])
+        for logfile in (user / "log").glob("*.txt"):
+            print(f"{logfile.name} tail:", flush=True)
+            print(logfile.read_text(encoding="utf-8", errors="replace")[-12000:])
     result["finished"] = "Finished. START to exit." in guest_text
     result["passed"] = result["passed"] and result["finished"]
     (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
