@@ -1,0 +1,36 @@
+name: SOC host connection probe
+on:
+  push:
+    branches:
+      - diagnostics/yw-v0.6.1-soc-simulation
+    paths:
+      - tools/soc_connection_probe.py
+      - .github/workflows/soc-host-probe.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run loopback TCP probe
+        shell: bash
+        run: |
+          set -o pipefail
+          python tools/soc_connection_probe.py --iterations 20 | tee soc-probe.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soc-probe-${{ matrix.os }}
+          path: soc-probe.json
