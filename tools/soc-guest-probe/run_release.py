@@ -17,6 +17,11 @@ import zipfile
 
 RELEASE = "https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases/download/yw-v0.6.1/"
 WINDOWS = os.name == "nt"
+PROFILES = {
+    "baseline": (0.0,) * 5,
+    # None deliberately withholds the reply until the guest closes the socket.
+    "mixed": (0.0, 0.25, 1.5, None, 0.0),
+}
 
 
 def download(name, target):
@@ -54,7 +59,7 @@ def prepare(root):
     return archive, root
 
 
-def serve(listener, stop, counts):
+def serve(listener, stop, observations, delays):
     listener.settimeout(0.25)
     while not stop.is_set():
         try:
@@ -62,17 +67,32 @@ def serve(listener, stop, counts):
         except socket.timeout:
             continue
         with peer:
+            index = len(observations)
+            delay = delays[index] if index < len(delays) else 0.0
+            record = {"iteration": index + 1, "delay_seconds": delay,
+                      "request_ok": False, "echo_sent": False, "peer_closed": False}
+            observations.append(record)
             peer.settimeout(2)
             try:
                 data = peer.recv(1)
-                if data:
+                record["request_ok"] = data == b"P"
+                if not record["request_ok"]:
+                    continue
+                started = time.monotonic()
+                if delay is None:
+                    # Keep the connection open beyond the guest's 4 s read poll.
+                    # Never send a byte or close it early to simulate an EOF.
+                    peer.settimeout(12)
+                    record["peer_closed"] = peer.recv(1) == b""
+                elif not stop.wait(delay):
                     peer.sendall(data)
-                    counts.append(data == b"P")
-            except OSError:
-                counts.append(False)
+                    record["echo_sent"] = True
+                record["elapsed_seconds"] = round(time.monotonic() - started, 3)
+            except OSError as exc:
+                record["host_error"] = str(exc)
 
 
-def check_guest(text, echo_count):
+def check_guest(text, observations, delays):
     # Do not assume the physical 3DS SO_ERROR ABI; retain the exact guest values.
     matches = re.findall(r"^(refused|echo) #(\d+) connect=(-?\d+) errno=(\d+) "
                          r"poll=(-?\d+) poll_errno=(\d+) revents=0x([0-9a-f]+)\s*\n"
@@ -92,9 +112,36 @@ def check_guest(text, echo_count):
         (r["connect"] < 0 and r["poll"] == -2 and r["connect_errno"] != 0)
         or (r["poll"] > 0 and r["getsockopt"] == 0 and r["so_error"] != 0)
         for r in refused)
-    echo_ok = (echo_count == 5 and text.count("echo_ok=1") == 5
+    # Match each read result to its preceding echo attempt; aggregate counts alone
+    # could accidentally pass if a later socket received the wrong response.
+    exchanges = {}
+    for m in re.finditer(r"^echo #(\d+) [^\n]+\n\s*getsockopt=[^\n]+\n"
+                         r"\s*send=(-?\d+) errno=(\d+) read_poll=(-?\d+) "
+                         r"errno=(\d+) revents=0x([0-9a-f]+)\n"
+                         r"\s*recv=(-?\d+) errno=(\d+) echo_ok=(\d+)",
+                         text, re.M | re.I):
+        exchanges[int(m[1])] = dict(send=int(m[2]), send_errno=int(m[3]),
+                                     read_poll=int(m[4]), read_errno=int(m[5]),
+                                     read_revents=m[6], recv=int(m[7]),
+                                     recv_errno=int(m[8]), echo_ok=int(m[9]))
+    cases = []
+    for i, delay in enumerate(delays, 1):
+        guest = exchanges.get(i, {})
+        host = observations[i - 1] if i <= len(observations) else {}
+        common = guest.get("send") == 1 and host.get("request_ok") is True
+        if delay is None:
+            ok = (common and guest.get("read_poll") == 0 and
+                  guest.get("recv") == -2 and guest.get("echo_ok") == 0 and
+                  host.get("echo_sent") is False and host.get("peer_closed") is True)
+        else:
+            ok = (common and guest.get("read_poll", 0) > 0 and
+                  guest.get("recv") == 1 and guest.get("echo_ok") == 1 and
+                  host.get("echo_sent") is True)
+        cases.append({"iteration": i, "delay_seconds": delay, "guest": guest,
+                      "host": host, "passed": bool(ok)})
+    echo_ok = (len(observations) == len(delays) and all(r["passed"] for r in cases)
                and all(r["poll"] > 0 and r["getsockopt"] == 0 and r["so_error"] == 0 for r in echo))
-    return {"records": records, "server_echoes": echo_count, "complete": complete,
+    return {"records": records, "response_cases": cases, "complete": complete,
             "refusal_observed": refusal_observed, "echo_ok": echo_ok,
             "passed": complete and refusal_observed and echo_ok}
 
@@ -105,6 +152,7 @@ def main():
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--timeout", type=int, default=150)
+    p.add_argument("--response-profile", choices=PROFILES, default="baseline")
     a = p.parse_args()
     root, out, guest = a.work.resolve(), a.out.resolve(), a.guest.resolve()
     root.mkdir(parents=True, exist_ok=False)
@@ -125,7 +173,8 @@ def main():
         "pause_when_in_background=false\nconfirm_before_closing=false\n",
         encoding="utf-8")
     stop = threading.Event()
-    counts = []
+    observations = []
+    delays = PROFILES[a.response_profile]
     log = sdmc / "soc-guest-probe.log"
     guest_text = ""
     with socket.socket() as refused, socket.socket() as echo:
@@ -135,7 +184,7 @@ def main():
         (sdmc / "soc-probe.cfg").write_text(
             f"127.0.0.1 {refused.getsockname()[1]} {echo.getsockname()[1]}\n",
             encoding="ascii")
-        worker = threading.Thread(target=serve, args=(echo, stop, counts), daemon=True)
+        worker = threading.Thread(target=serve, args=(echo, stop, observations, delays), daemon=True)
         worker.start()
         env = os.environ.copy()
         if not WINDOWS:
@@ -182,7 +231,8 @@ def main():
             (out / "soc-guest-probe.log").write_text(guest_text, encoding="utf-8")
             for p in (user / "log").glob("*.txt"):
                 shutil.copyfile(p, out / p.name)
-    result = check_guest(guest_text, sum(counts))
+    result = check_guest(guest_text, observations, delays)
+    result["response_profile"] = a.response_profile
     result["emulator_exit_code"] = proc.returncode if proc is not None else None
     if not result["complete"]:
         print("Guest did not complete; emulator console tail:", flush=True)

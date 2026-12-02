@@ -36,10 +36,10 @@ jobs:
           sudo apt-get install -y xvfb xauth libgl1-mesa-dri libopengl0 libegl1 libglx0 libxcb-cursor0 libxkbcommon-x11-0
       - name: Run Linux release through real guest IPC
         if: runner.os == 'Linux'
-        run: xvfb-run -a python tools/soc-guest-probe/run_release.py --guest guest/soc-guest-probe.3dsx --work probe-work --out probe-results
+        run: xvfb-run -a python tools/soc-guest-probe/run_release.py --guest guest/soc-guest-probe.3dsx --work probe-work --out probe-results --response-profile mixed
       - name: Run Windows release through real guest IPC
         if: runner.os == 'Windows'
-        run: python tools/soc-guest-probe/run_release.py --guest guest/soc-guest-probe.3dsx --work probe-work --out probe-results
+        run: python tools/soc-guest-probe/run_release.py --guest guest/soc-guest-probe.3dsx --work probe-work --out probe-results --response-profile mixed
       - uses: actions/upload-artifact@v4
         if: always()
         with:
