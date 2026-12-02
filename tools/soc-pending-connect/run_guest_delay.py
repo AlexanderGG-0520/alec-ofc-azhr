@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 
 from windows_delay import run_delayed
 
@@ -67,13 +68,24 @@ def main():
     p.add_argument("--guest", type=Path, required=True)
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--candidate-zip", type=Path)
+    p.add_argument("--expect-fixed", action="store_true")
     a = p.parse_args()
     root, out, guest = a.work.resolve(), a.out.resolve(), a.guest.resolve()
     root.mkdir(parents=True, exist_ok=False)
     out.mkdir(parents=True, exist_ok=True)
     if not guest.is_file():
         raise FileNotFoundError(guest)
-    exe, cwd = release.prepare(root)
+    if a.candidate_zip:
+        with zipfile.ZipFile(a.candidate_zip.resolve()) as z:
+            z.extractall(root / 'emulator')
+        exes = [x for x in (root / 'emulator').rglob('*.exe')
+                if x.name.lower() in {'azahar.exe', 'azahar-qt.exe', 'citra-qt.exe'}]
+        if len(exes) != 1:
+            raise RuntimeError(f'Expected one GUI executable, found {exes}')
+        exe, cwd = exes[0], exes[0].parent
+    else:
+        exe, cwd = release.prepare(root)
     user = cwd / "user"
     sd = user / "sdmc"
     sd.mkdir(parents=True)
@@ -118,12 +130,17 @@ def main():
             for file in (user / "log").glob("*.txt"):
                 shutil.copyfile(file, out / file.name)
         result = check_guest(text)
+        early = [r for r in result['records'] if r['mode'] == 'early']
+        result['candidate_expected'] = a.expect_fixed
+        result['candidate_fixed'] = bool(result['valid_experiment'] and len(early) == 5 and
+            all(r['send'] == 82 and r['echo_ok'] == 1 and r['send_end_ms'] >= 100 for r in early))
         (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         print(text, flush=True)
         print(json.dumps(result), flush=True)
         if not result["complete"]:
             print((out / "emulator-console.txt").read_text(errors="replace")[-8000:], flush=True)
-        return int(not result["valid_experiment"])
+        return int(not (result["valid_experiment"] and
+                        (not a.expect_fixed or result["candidate_fixed"])))
 
     return run_delayed(a.dll, trial)
 

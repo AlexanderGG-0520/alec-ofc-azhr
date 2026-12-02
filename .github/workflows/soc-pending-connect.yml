@@ -4,7 +4,9 @@ on:
     branches:
       - diagnostics/yw-v0.6.1-soc-simulation
     paths:
-      - 'tools/soc-pending-connect/**'
+      - 'tools/soc-pending-connect/main.c'
+      - 'tools/soc-pending-connect/Makefile'
+      - 'tools/soc-pending-connect/probe.py'
       - '.github/workflows/soc-pending-connect.yml'
   workflow_dispatch:
 permissions:

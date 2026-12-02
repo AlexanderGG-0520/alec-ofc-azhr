@@ -70,6 +70,9 @@ TEST_CASE("SOC savestate never restores a live host socket descriptor", "[core][
     before.blocking = false;
     before.isGlobal = true;
     before.ownerProcess = 17;
+    before.is_stream = true;
+    before.connect_pending = true;
+    before.connect_generation = 7;
 
     std::stringstream stream;
     {
@@ -87,4 +90,24 @@ TEST_CASE("SOC savestate never restores a live host socket descriptor", "[core][
     REQUIRE_FALSE(after.blocking);
     REQUIRE(after.isGlobal);
     REQUIRE(after.ownerProcess == 17);
+    REQUIRE_FALSE(after.connect_pending);
+    REQUIRE_FALSE(after.is_stream);
+    REQUIRE(after.connect_generation == 0);
+}
+
+TEST_CASE("SOC pending-send wait is limited to a live blocking stream without destination", "[core][service][soc]") {
+    Service::SOC::SocketHolder socket{};
+    socket.socket_fd = 42;
+    CHECK_FALSE(socket.CanWaitForPendingConnect(false, false));
+    socket.is_stream = true;
+    CHECK_FALSE(socket.CanWaitForPendingConnect(false, false));
+    socket.connect_pending = true;
+    CHECK(socket.CanWaitForPendingConnect(false, false));
+    CHECK_FALSE(socket.CanWaitForPendingConnect(true, false));
+    CHECK_FALSE(socket.CanWaitForPendingConnect(false, true));
+    socket.blocking = false;
+    CHECK_FALSE(socket.CanWaitForPendingConnect(false, false));
+    socket.blocking = true;
+    socket.socket_fd = Service::SOC::SocketHolder::LostSocket;
+    CHECK_FALSE(socket.CanWaitForPendingConnect(false, false));
 }

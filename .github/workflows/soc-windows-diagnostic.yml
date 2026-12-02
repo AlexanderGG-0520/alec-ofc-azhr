@@ -5,6 +5,8 @@ on:
       - diagnostics/yw-v0.6.1-soc-simulation
     paths:
       - src/core/hle/service/soc/soc_u.cpp
+      - src/core/hle/service/soc/soc_u.h
+      - src/tests/core/hle/service/soc/soc_u_error.cpp
       - .github/workflows/soc-windows-diagnostic.yml
   workflow_dispatch:
 permissions:
@@ -64,3 +66,55 @@ jobs:
           name: azahar-yw-v0.6.1-soc-diagnostic-windows
           path: artifacts/*.zip
           if-no-files-found: error
+  candidate-integration:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: azahar-yw-v0.6.1-soc-diagnostic-windows
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: soc-pending-connect-3dsx
+          run-id: '46974502519'
+          github-token: ${{ github.token }}
+          path: guest
+      - name: Obtain official versioned WinDivert distribution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'WinDivert-2.2.2-A.zip'
+          Invoke-WebRequest -Uri 'https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip' -OutFile $zip
+          Get-FileHash -Algorithm SHA256 $zip
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP/divert"
+          # The x86 package can also contain a 64-bit driver; select the x64 DLL/driver pair.
+          $driver = @(Get-ChildItem "$env:RUNNER_TEMP/divert" -Recurse -File -Filter WinDivert64.sys | Where-Object { $_.Directory.Name -eq "x64" })
+          if ($driver.Count -ne 1) {
+            Get-ChildItem "$env:RUNNER_TEMP/divert" -Recurse -File | Select-Object -ExpandProperty FullName
+            throw "Expected exactly one driver inside the x64 directory; found $($driver.Count)"
+          }
+          $signature = Get-AuthenticodeSignature $driver[0].FullName
+          $signature | Format-List Status, SignerCertificate
+          if ($signature.Status -ne 'Valid') { throw 'Driver signature verification failed' }
+          $dll = Join-Path $driver[0].DirectoryName 'WinDivert.dll'
+          if (!(Test-Path $dll)) { throw 'DLL missing' }
+          "WINDIVERT_DLL=$dll" >> $env:GITHUB_ENV
+      - name: Validate candidate under the same delayed handshake
+        shell: pwsh
+        run: |
+          $zip = @(Get-ChildItem candidate -Recurse -File -Filter *.zip)
+          if ($zip.Count -ne 1) { throw 'Expected one candidate ZIP' }
+          python tools/soc-pending-connect/run_guest_delay.py --dll "$env:WINDIVERT_DLL" --guest guest/soc-pending-connect.3dsx --work candidate-work --out candidate-results --candidate-zip $zip[0].FullName --expect-fixed
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate did not pass the delayed handshake regression' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soc-pending-connect-candidate-results
+          path: candidate-results/
+          if-no-files-found: warn
