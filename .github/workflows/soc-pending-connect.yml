@@ -1,0 +1,59 @@
+name: SOC pending connect reproduction
+on:
+  push:
+    branches:
+      - diagnostics/yw-v0.6.1-soc-simulation
+    paths:
+      - 'tools/soc-pending-connect/**'
+      - '.github/workflows/soc-pending-connect.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Native loopback baseline (no imposed delay)
+        shell: bash
+        run: |
+          set -o pipefail
+          python tools/soc-pending-connect/probe.py | tee baseline.jsonl
+      - name: Controlled TCP handshake delay in isolated Linux namespace
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ns=soc-pending-${GITHUB_RUN_ID}
+          sudo ip netns add "$ns"
+          trap 'sudo ip netns del "$ns"' EXIT
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" tc qdisc add dev lo root netem delay 250ms
+          sudo ip netns exec "$ns" "$(command -v python)" tools/soc-pending-connect/probe.py --min-delay-ms 100 | tee delayed.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soc-pending-native-${{ matrix.os }}
+          path: |
+            baseline.jsonl
+            delayed.jsonl
+  guest:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -C tools/soc-pending-connect
+      - uses: actions/upload-artifact@v4
+        with:
+          name: soc-pending-connect-3dsx
+          path: tools/soc-pending-connect/soc-pending-connect.3dsx
+          if-no-files-found: error
