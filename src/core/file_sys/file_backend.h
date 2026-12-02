@@ -48,7 +48,7 @@ public:
         if (delay_generator != nullptr) {
             return delay_generator->GetReadDelayNs(length);
         }
-        LOG_ERROR(Service_FS, "Delay generator was not initalized. Using default");
+        LOG_ERROR(Service_FS, "Delay generator was unexpectedly null. Using default");
         delay_generator = std::make_unique<DefaultDelayGenerator>();
         return delay_generator->GetReadDelayNs(length);
     }
@@ -57,7 +57,7 @@ public:
         if (delay_generator != nullptr) {
             return delay_generator->GetOpenDelayNs();
         }
-        LOG_ERROR(Service_FS, "Delay generator was not initalized. Using default");
+        LOG_ERROR(Service_FS, "Delay generator was unexpectedly null. Using default");
         delay_generator = std::make_unique<DefaultDelayGenerator>();
         return delay_generator->GetOpenDelayNs();
     }
@@ -101,11 +101,18 @@ public:
     }
 
 protected:
-    std::unique_ptr<DelayGenerator> delay_generator;
+    // A backend without a device-specific timing model uses the existing default.
+    std::unique_ptr<DelayGenerator> delay_generator = std::make_unique<DefaultDelayGenerator>();
 
     template <class Archive>
     void serialize(Archive& ar, const unsigned int) {
         ar & delay_generator;
+        if constexpr (Archive::is_loading::value) {
+            // Older savestates may contain a null generator before the first I/O.
+            if (!delay_generator) {
+                delay_generator = std::make_unique<DefaultDelayGenerator>();
+            }
+        }
     }
     friend class boost::serialization::access;
 };

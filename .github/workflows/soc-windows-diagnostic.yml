@@ -5,6 +5,9 @@ on:
       - diagnostics/yw-v0.6.1-soc-simulation
     paths:
       - .ci/windows-soc-fast.sh
+      - 'src/core/file_sys/**'
+      - 'src/tests/core/file_sys/**'
+      - src/tests/CMakeLists.txt
       - src/core/hle/service/soc/soc_u.cpp
       - src/core/hle/service/soc/soc_u.h
       - src/tests/core/hle/service/soc/soc_u_error.cpp
