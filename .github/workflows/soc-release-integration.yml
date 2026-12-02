@@ -1,0 +1,48 @@
+name: SOC release integration probe
+on:
+  push:
+    branches:
+      - diagnostics/yw-v0.6.1-soc-simulation
+    paths:
+      - tools/soc-guest-probe/run_release.py
+      - .github/workflows/soc-release-integration.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: soc-guest-probe
+          run-id: '46916527460'
+          github-token: ${{ github.token }}
+          path: guest
+      - name: Linux display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0
+      - name: Run Linux release through real guest IPC
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python tools/soc-guest-probe/run_release.py --guest guest/soc-guest-probe.3dsx --work probe-work --out probe-results
+      - name: Run Windows release through real guest IPC
+        if: runner.os == 'Windows'
+        run: python tools/soc-guest-probe/run_release.py --guest guest/soc-guest-probe.3dsx --work probe-work --out probe-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soc-release-integration-${{ matrix.os }}
+          path: probe-results
+          if-no-files-found: warn

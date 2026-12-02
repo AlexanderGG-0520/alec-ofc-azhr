@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Run the real release emulator and guest probe against isolated loopback endpoints."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import zipfile
+
+RELEASE = "https://github.com/AlexanderGG-0520/alec-ofc-azhr/releases/download/yw-v0.6.1/"
+WINDOWS = os.name == "nt"
+
+
+def download(name, target):
+    with urllib.request.urlopen(RELEASE + name, timeout=90) as response, target.open("wb") as out:
+        shutil.copyfileobj(response, out)
+
+
+def prepare(root):
+    asset = ("azahar-yw-v0.6.1-windows-msys2.zip" if WINDOWS else
+             "azahar-yw-v0.6.1-linux-appimage.AppImage")
+    archive = root / asset
+    checksums = root / "SHA256SUMS.txt"
+    download("SHA256SUMS.txt", checksums)
+    matches = [line.split()[0] for line in checksums.read_text().splitlines()
+               if len(line.split()) >= 2 and line.split()[-1].lstrip("*") == asset]
+    if len(matches) != 1:
+        raise RuntimeError("Release checksum missing or ambiguous")
+    download(asset, archive)
+    with archive.open("rb") as f:
+        actual = hashlib.file_digest(f, "sha256").hexdigest()
+    if actual.lower() != matches[0].lower():
+        raise RuntimeError("Release checksum mismatch")
+    print(f"Verified {asset}: {actual}", flush=True)
+    if WINDOWS:
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(root / "emulator")
+        matches = [p for p in (root / "emulator").rglob("*.exe")
+                   if p.name.lower() in {"azahar.exe", "azahar-qt.exe", "citra-qt.exe"}]
+        if len(matches) != 1:
+            raise RuntimeError(f"Expected one GUI executable, found {matches}")
+        return matches[0], matches[0].parent
+    archive.chmod(0o755)
+    subprocess.run([str(archive), "--appimage-extract"], cwd=root, check=True,
+                   stdout=subprocess.DEVNULL, timeout=120)
+    return root / "squashfs-root" / "AppRun", root
+
+
+def serve(listener, stop, counts):
+    listener.settimeout(0.25)
+    while not stop.is_set():
+        try:
+            peer, _ = listener.accept()
+        except socket.timeout:
+            continue
+        with peer:
+            peer.settimeout(2)
+            try:
+                data = peer.recv(1)
+                if data:
+                    peer.sendall(data)
+                    counts.append(data == b"P")
+            except OSError:
+                counts.append(False)
+
+
+def check_guest(text, echo_count):
+    # Do not assume the physical 3DS SO_ERROR ABI; retain the exact guest values.
+    matches = re.findall(r"^(refused|echo) #(\d+) connect=(-?\d+) errno=(\d+) "
+                         r"poll=(-?\d+) poll_errno=(\d+) revents=0x([0-9a-f]+)\s*\n"
+                         r"\s*getsockopt=(-?\d+) errno=(\d+) SO_ERROR=(-?\d+) optlen=(\d+)",
+                         text, re.M | re.I)
+    records = [dict(scenario=m[0], iteration=int(m[1]), connect=int(m[2]),
+                    connect_errno=int(m[3]), poll=int(m[4]), poll_errno=int(m[5]),
+                    revents=m[6], getsockopt=int(m[7]), getsockopt_errno=int(m[8]),
+                    so_error=int(m[9]), optlen=int(m[10])) for m in matches]
+    refused = [r for r in records if r["scenario"] == "refused"]
+    echo = [r for r in records if r["scenario"] == "echo"]
+    complete = len(refused) == len(echo) == 5 and all(
+        {r["iteration"] for r in group} == set(range(1, 6)) for group in (refused, echo))
+    # A refused socket must not be reported as a completed successful connection.
+    # Poll timeout or an unrelated error is inconclusive, not a passing refusal.
+    refusal_observed = all(
+        (r["connect"] < 0 and r["poll"] == -2 and r["connect_errno"] != 0)
+        or (r["poll"] > 0 and r["getsockopt"] == 0 and r["so_error"] != 0)
+        for r in refused)
+    echo_ok = (echo_count == 5 and text.count("echo_ok=1") == 5
+               and all(r["poll"] > 0 and r["getsockopt"] == 0 and r["so_error"] == 0 for r in echo))
+    return {"records": records, "server_echoes": echo_count, "complete": complete,
+            "refusal_observed": refusal_observed, "echo_ok": echo_ok,
+            "passed": complete and refusal_observed and echo_ok}
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--guest", type=Path, required=True)
+    p.add_argument("--work", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--timeout", type=int, default=150)
+    a = p.parse_args()
+    root, out, guest = a.work.resolve(), a.out.resolve(), a.guest.resolve()
+    root.mkdir(parents=True, exist_ok=False)
+    out.mkdir(parents=True, exist_ok=True)
+    if not guest.is_file():
+        raise FileNotFoundError(guest)
+    exe, cwd = prepare(root)
+    user = cwd / "user"
+    sdmc = user / "sdmc"
+    sdmc.mkdir(parents=True)
+    (user / "config").mkdir()
+    (user / "config" / "qt-config.ini").write_text(
+        "[Renderer]\ngraphics_api=0\n"
+        "[System]\nlle_applets=false\nenable_required_online_lle_modules=false\n"
+        "plugin_loader_enabled=false\nallow_plugin_loader=false\n"
+        "level256_compatibility_enabled=false\n"
+        "[UI]\nfirst_start=false\ncheck_for_update_on_start=false\n"
+        "pause_when_in_background=false\nconfirm_before_closing=false\n",
+        encoding="utf-8")
+    stop = threading.Event()
+    counts = []
+    log = sdmc / "soc-guest-probe.log"
+    guest_text = ""
+    with socket.socket() as refused, socket.socket() as echo:
+        refused.bind(("127.0.0.1", 0))
+        echo.bind(("127.0.0.1", 0))
+        echo.listen(8)
+        (sdmc / "soc-probe.cfg").write_text(
+            f"127.0.0.1 {refused.getsockname()[1]} {echo.getsockname()[1]}\n",
+            encoding="ascii")
+        worker = threading.Thread(target=serve, args=(echo, stop, counts), daemon=True)
+        worker.start()
+        env = os.environ.copy()
+        if not WINDOWS:
+            env.update(QT_QPA_PLATFORM="xcb", LIBGL_ALWAYS_SOFTWARE="1")
+        proc = None
+        try:
+            with (out / "emulator-console.txt").open("wb") as console:
+                proc = subprocess.Popen([str(exe), str(guest)], cwd=cwd, env=env,
+                                        stdout=console, stderr=subprocess.STDOUT)
+                deadline = time.monotonic() + a.timeout
+                while time.monotonic() < deadline:
+                    if log.exists():
+                        guest_text = log.read_text(encoding="utf-8", errors="replace")
+                        if "Finished. START to exit." in guest_text:
+                            break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.25)
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
+            stop.set()
+            worker.join(timeout=4)
+            if log.exists():
+                guest_text = log.read_text(encoding="utf-8", errors="replace")
+            (out / "soc-guest-probe.log").write_text(guest_text, encoding="utf-8")
+            for p in (user / "log").glob("*.txt"):
+                shutil.copyfile(p, out / p.name)
+    result = check_guest(guest_text, sum(counts))
+    result["finished"] = "Finished. START to exit." in guest_text
+    result["passed"] = result["passed"] and result["finished"]
+    (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(json.dumps(result, indent=2))
+    return int(not result["passed"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
