@@ -34,6 +34,8 @@ std::optional<QString> ArchiveInstallRoot(const QString& executable, const QStri
 // Launch a separate helper that waits for the current PID to exit, then applies the verified ZIP.
 bool StartArchiveUpdate(const QString& verified_file, const QString& root,
                         const QString& user_directory, qint64 parent_pid);
+// Launch an independent Windows helper that waits for process exit before starting the installer.
+bool StartWindowsInstaller(const QString& verified_file, qint64 parent_pid);
 // Replace the running AppImage atomically, preserving an old copy.
 bool InstallAppImage(const QString& verified_file, const QString& appimage,
                      const std::function<bool(qint64, qint64)>& progress);
