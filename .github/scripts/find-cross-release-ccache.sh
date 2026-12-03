@@ -12,8 +12,16 @@ artifact_name="$1"
 echo 'run_id=' >> "$GITHUB_OUTPUT"
 
 # Optional warm start. API errors or absent artifacts must not break a release.
-if ! command -v gh >/dev/null 2>&1 || [[ -z "${GH_TOKEN:-}" ]]; then
-  echo 'Cross-release ccache: GitHub CLI/token unavailable; cold build.'
+if [[ -z "${GH_TOKEN:-}" ]]; then
+  echo 'Cross-release ccache: GitHub token unavailable; cold build.'
+  exit 0
+fi
+if ! command -v gh >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1; then
+    python3 "$(dirname "${BASH_SOURCE[0]}")/find-cross-release-ccache.py" "$artifact_name"
+  else
+    echo 'Cross-release ccache: no GitHub CLI or Python; cold build.'
+  fi
   exit 0
 fi
 

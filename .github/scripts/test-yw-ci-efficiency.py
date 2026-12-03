@@ -1,6 +1,9 @@
 """Check the actual release workflows without compiling the emulator."""
+import importlib.util
+import os
 import pathlib
 import subprocess
+import tempfile
 import unittest
 import yaml
 
@@ -49,6 +52,56 @@ class ReleaseEfficiency(unittest.TestCase):
         self.assertIn("source_run_id", str(p["jobs"]["publish-pacman"]))
         self.assertEqual(self.jobs["android"]["env"]["ANDROID_REQUIRE_RELEASE_SIGNING"],
                          "${{ startsWith(github.ref, 'refs/heads/release/yw-v') || needs.prepare.outputs.should_publish == 'true' }}")
+
+    def test_rest_fallback_provenance(self):
+        spec = importlib.util.spec_from_file_location("cache_fallback", ROOT / ".github/scripts/find-cross-release-ccache.py")
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        def artifact(i, repo=1, head=1, branch="release/yw-v0.6.1", expired=False):
+            return {"id": i+100, "created_at": str(i).zfill(3), "expired": expired,
+                    "workflow_run": {"id": i, "repository_id": repo, "head_repository_id": head, "head_branch": branch}}
+        valid = {"status": "completed", "conclusion": "success", "event": "push",
+                 "head_branch": "release/yw-v0.6.1", "path": ".github/workflows/yw-release.yml"}
+        artifacts = [artifact(1), artifact(2), artifact(3, head=2), artifact(4, branch="evil"),
+                     artifact(5, expired=True), artifact(6), artifact(7)]
+        runs = {1: valid, 2: dict(valid, event="pull_request"), 6: dict(valid, conclusion="failure")}
+        self.assertEqual(m.choose(artifacts, runs.__getitem__, "7"), 1)
+        self.assertIsNone(m.choose(artifacts, runs.__getitem__, "1"))
+
+    def test_prepare_policy_behavior(self):
+        policy = self.step("prepare", "Validate target, branch, and release policy")["run"]
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", td, *args], text=True, stderr=subprocess.DEVNULL).strip()
+            git("init", "-q")
+            git("config", "user.name", "CI test")
+            git("config", "user.email", "ci@example.invalid")
+            def commit(name, content):
+                f = path / name
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(content)
+                git("add", ".")
+                git("commit", "-qm", name)
+                return git("rev-parse", "HEAD")
+            before = commit("src/core/example.cpp", "old")
+            ci = commit(".github/workflows/yw-release.yml", "ci")
+            source = commit("src/core/example.cpp", "new")
+            def check(old, sha, branch, event, target="", dry=""):
+                out = path / "result"
+                out.unlink(missing_ok=True)
+                env = dict(os.environ, GITHUB_OUTPUT=str(out), GITHUB_SHA=sha, BEFORE_SHA=old,
+                           GITHUB_REF_NAME=branch, GITHUB_EVENT_NAME=event, REQUESTED_BUILD_TARGET=target,
+                           REQUESTED_DRY_RUN=dry)
+                subprocess.run(["bash", "-c", policy], cwd=td, env=env, check=True, capture_output=True, text=True)
+                return dict(line.split("=", 1) for line in out.read_text().splitlines())
+            self.assertEqual(check(before, ci, "integration/yw", "push")["build_target"], "none")
+            self.assertEqual(check(before, source, "integration/yw", "push")["build_target"], "android")
+            self.assertEqual(check("0"*40, source, "integration/yw", "push")["build_target"], "android")
+            self.assertEqual(check(before, source, "integration/yw", "workflow_dispatch", "android", "true")["build_target"], "android")
+            r = check(before, source, "release/yw-v0.6.2", "push")
+            self.assertEqual(r["build_target"], "all")
+            self.assertEqual(r["should_publish"], "false")
 
     def test_ci_only_paths_are_covered(self):
         ignored = set(load("build.yml")["on"]["pull_request"]["paths-ignore"])

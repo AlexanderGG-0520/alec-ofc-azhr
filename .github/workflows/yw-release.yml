@@ -82,12 +82,12 @@ jobs:
             # Missing/invalid history or any unrecognized path conservatively builds Android.
             if [[ "$BEFORE_SHA" =~ ^[a-f0-9]{40}$ ]] &&
                git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null &&
-               changed="$(git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA")" &&
+               changed="$(git diff --no-renames --name-only "$BEFORE_SHA" "$GITHUB_SHA")" &&
                [[ -n "$changed" ]]; then
               ci_only=true
               while IFS= read -r changed_path; do
                 case "$changed_path" in
-                  .github/workflows/yw-release.yml|.github/workflows/build.yml|.github/workflows/yw-ci-efficiency.yml|.github/scripts/find-cross-release-ccache.sh|.github/scripts/test-find-cross-release-ccache.sh|.github/scripts/test-yw-ci-efficiency.py|docs/ci/yw-release-efficiency.md) ;;
+                  .github/workflows/yw-release.yml|.github/workflows/build.yml|.github/workflows/yw-ci-efficiency.yml|.github/scripts/find-cross-release-ccache.sh|.github/scripts/find-cross-release-ccache.py|.github/scripts/test-find-cross-release-ccache.sh|.github/scripts/test-yw-ci-efficiency.py|docs/ci/yw-release-efficiency.md) ;;
                   *) ci_only=false ;;
                 esac
               done <<< "$changed"

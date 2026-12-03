@@ -3,7 +3,7 @@
 Baseline: dry-run 46992988110 (v0.6.2). Windows and both Linux targets had 0% ccache hits. macOS had 184 cacheable calls per architecture despite compiling the application. Android was at 99.96% of its 750 MB cache bound, with two ABIs compiled; Arch had 16.45% hits. The existing successful v0.6.2 payload and Arch package must not be rebuilt or retagged because of these CI-only changes.
 
 Changes:
-- Linux: extend the existing same-repository, successful release-push-only cross-branch cache lookup and export to both AppImage variants. First build with the new artifact names is cold unless local cache exists.
+- Linux: extend the existing same-repository, successful release-push-only cross-branch cache lookup and export to both AppImage variants. First build with the new artifact names is cold unless local cache exists. The helper has a Python standard-library REST fallback when gh is absent in a build image.
 - Windows: fingerprint actual installed MSYS2 packages and compiler content before cache restoration; prefer matching toolchain keys. Existing cross-release artifacts remain a safe fallback because ccache still validates compiler content and includes. This does not pin MSYS2 packages, nor guarantee hits after updates.
 - macOS: initialize CMake C/C++ compiler launcher variables through the environment; no optimization flags or architecture changes.
 - Android: separate Gradle dependency and native compiler caches; increase native capacity to 2 GB. Both ABIs and release signing remain intact.
