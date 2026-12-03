@@ -1,16 +1,18 @@
-- [ ] I have read the [Azahar AI Policy document](https://github.com/azahar-emu/azahar/blob/master/AI-POLICY.md) and have disclosed any use of AI if applicable under those terms.
----------
+<!-- Opening an issue is generally preferred, especially for substantial changes. For fork development, target integration/yw unless a different branch is appropriate. -->
 
----
-<!--
-If you are contributing to Azahar for the first time please
-keep the block of text between `---` and write your 
-PR description below it. Do not write anything inside 
-or change this block of text!
+Please review the [fork's AI use and contribution policy](https://github.com/AlexanderGG-0520/alec-ofc-azhr/blob/master/AI-POLICY.md). AI-assisted contributions are welcome.
 
-If you are a recurrent contributor, remove this entire
-block of text and proceed as normal.
--->
+## Summary
 
-![Ignore Until Your PR has been created!](../blob/master/.github/ignore_unless_human.png?raw=true)
----
+<!-- What problem does this change address? What changed? -->
+
+## Related issues
+
+<!-- Link an issue if applicable. -->
+
+## Validation
+
+<!-- Describe tests and actual results. Clearly identify anything not tested. -->
+
+- [ ] I have reviewed the proposed changes and am responsible for this submission.
+- [ ] I have checked applicable licensing and attribution requirements.
