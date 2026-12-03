@@ -3,6 +3,7 @@
 // Refer to the LICENSE file included.
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <type_traits>
 #include <unordered_map>
@@ -78,6 +79,39 @@ namespace Service::SOC {
 using Detail::CTRSockAddr;
 
 const s32 SOCKET_ERROR_VALUE = -1;
+
+// Diagnostic branch only: keep this budget separate from account-file diagnostics.
+// Do not make additional host socket calls (SO_ERROR is a read-and-clear option).
+static bool IsSOCTraceCaller(Kernel::HLERequestContext& ctx) {
+    if (!Service::Level256RegistrationDiagnostics::IsEnabled()) {
+        return false;
+    }
+    const auto thread = ctx.ClientThread();
+    const auto process = thread ? thread->owner_process.lock() : nullptr;
+    const u64 title_id = process && process->codeset ? process->codeset->program_id : 0;
+    return Service::PLGLDR::IsLevel256SupportedTitle(title_id);
+}
+
+static std::atomic<u32> soc_trace_events{};
+static std::atomic<u32> soc_trace_idle_polls{};
+static std::atomic<u32> soc_trace_would_block{};
+
+static bool SampleSOCTrace(std::atomic<u32>& counter) {
+    const u32 n = counter.fetch_add(1, std::memory_order_relaxed) + 1;
+    return n <= 16 || (n != 0 && (n & (n - 1)) == 0);
+}
+
+static u32 NextSOCTraceEvent(bool enabled) {
+    if (!enabled || !Service::Level256RegistrationDiagnostics::IsEnabled()) {
+        return 0;
+    }
+    constexpr u32 limit = 32768;
+    const u32 event = soc_trace_events.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (event == limit + 1) {
+        LOG_INFO(Service_SOC, "[L256-SOC] event limit reached; restart emulator for a new trace");
+    }
+    return event <= limit ? event : 0;
+}
 
 static u32 SocketProtocolToPlatform(u32 protocol) {
     switch (protocol) {
@@ -771,6 +805,7 @@ void SOC_U::Socket(Kernel::HLERequestContext& ctx) {
             .isGlobal = false,
             .shutdown_rd = false,
             .ownerProcess = pid,
+            .is_stream = type == SOCK_STREAM,
         };
 #if _WIN32
         // Disable UDP connection reset
@@ -787,6 +822,10 @@ void SOC_U::Socket(Kernel::HLERequestContext& ctx) {
         ret = socketHandle;
     }
 
+    if (const u32 event = NextSOCTraceEvent(IsSOCTraceCaller(ctx)); event != 0) {
+        LOG_INFO(Service_SOC, "[L256-SOC] event={} op=socket pid={} domain={} type={} result={}",
+                 event, pid, domain, type, static_cast<s32>(ret));
+    }
     LOG_DEBUG(Service_SOC, "called, pid={}, ret={}", pid, static_cast<s32>(ret));
 
     rb.Push(ResultSuccess);
@@ -839,6 +878,12 @@ void SOC_U::Fcntl(Kernel::HLERequestContext& ctx) {
 
     u32 posix_ret = 0; // TODO: Check what hardware returns for F_SETFL (unspecified by POSIX)
     SCOPE_EXIT({
+        if (const u32 event = NextSOCTraceEvent(IsSOCTraceCaller(ctx)); event != 0) {
+            LOG_INFO(Service_SOC,
+                     "[L256-SOC] event={} op=fcntl pid={} socket={} command={} arg={} blocking={} result={}",
+                     event, pid, socket_handle, ctr_cmd, ctr_arg, holder.blocking,
+                     static_cast<s32>(posix_ret));
+        }
         LOG_DEBUG(Service_SOC, "called, pid={}, fd={}, ret={}", pid, socket_handle,
                   static_cast<s32>(posix_ret));
 
@@ -1049,6 +1094,10 @@ void SOC_U::Close(Kernel::HLERequestContext& ctx) {
         created_sockets.erase(socket_handle);
     }
 
+    if (const u32 event = NextSOCTraceEvent(IsSOCTraceCaller(ctx)); event != 0) {
+        LOG_INFO(Service_SOC, "[L256-SOC] event={} op=close pid={} socket={} result={}",
+                 event, pid, socket_handle, ret);
+    }
     LOG_DEBUG(Service_SOC, "pid={}, fd={}, ret={}", pid, socket_handle, static_cast<s32>(ret));
 
     IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
@@ -1113,8 +1162,17 @@ void SOC_U::SendToOther(Kernel::HLERequestContext& ctx) {
 
     if (ret == SOCKET_ERROR_VALUE) {
         ret = TranslateError(send_error);
+    } else {
+        holder.connect_pending = false;
     }
 
+    if (IsSOCTraceCaller(ctx) && (ret != -6 || SampleSOCTrace(soc_trace_would_block))) {
+        if (const u32 event = NextSOCTraceEvent(true); event != 0) {
+            LOG_INFO(Service_SOC,
+                     "[L256-SOC] event={} op=send.other pid={} socket={} requested={} host_error={} result={}",
+                     event, pid, socket_handle, len, send_error, ret);
+        }
+    }
     LOG_SEND_RECV(Service_SOC, "called, fd={}, ret={}", socket_handle, static_cast<s32>(ret));
 
     IPC::RequestBuilder rb = rp.MakeBuilder(2, 2);
@@ -1162,8 +1220,11 @@ s32 SOC_U::SendToImpl(SocketHolder& holder, u32 len, u32 flags, u32 addr_len,
     }
 #endif
 
-    if (ret == SOCKET_ERROR_VALUE)
+    if (ret == SOCKET_ERROR_VALUE) {
         ret = TranslateError(send_error);
+    } else {
+        holder.connect_pending = false;
+    }
 
     return ret;
 }
@@ -1186,6 +1247,84 @@ void SOC_U::SendToSingle(Kernel::HLERequestContext& ctx) {
 
     s32 ret = SendToImpl(holder, len, flags, addr_len, input_buff, dest_addr_buff.data());
 
+#ifdef _WIN32
+    // A Windows blocking send can fail with WSAENOTCONN while a previous nonblocking
+    // connect is still in progress. Only retry an unsuccessful, addressless stream send.
+    // Do not consume SO_ERROR: the guest owns that read-and-clear operation.
+    if (ret == TranslateError(WSAENOTCONN) &&
+        holder.CanWaitForPendingConnect((flags & MSGCUSTOM_HANDLE_DONTWAIT) != 0,
+                                        addr_len != 0)) {
+        struct PendingSend {
+            SocketHolder::SOCKET fd;
+            u64 generation;
+            s32 result;
+            bool writable = false;
+            std::vector<u8> payload;
+        };
+        auto pending = std::make_shared<PendingSend>();
+        pending->fd = holder.socket_fd;
+        pending->generation = holder.connect_generation;
+        pending->result = ret;
+        pending->payload = std::move(input_buff);
+        const bool trace = IsSOCTraceCaller(ctx);
+        ctx.RunAsync(
+            [pending](Kernel::HLERequestContext&) {
+                fd_set write_set, error_set;
+                FD_ZERO(&write_set);
+                FD_ZERO(&error_set);
+                FD_SET(pending->fd, &write_set);
+                FD_SET(pending->fd, &error_set);
+                // Experimental bound: do not wait indefinitely on a dead endpoint.
+                timeval timeout{5, 0};
+                const int ready = ::select(0, nullptr, &write_set, &error_set, &timeout);
+                if (ready == SOCKET_ERROR_VALUE) {
+                    pending->result = TranslateError(GET_ERRNO);
+                } else if (ready == 0) {
+                    pending->result = TranslateError(WSAETIMEDOUT);
+                } else if (!FD_ISSET(pending->fd, &error_set) &&
+                           FD_ISSET(pending->fd, &write_set)) {
+                    pending->writable = true;
+                }
+                // Exception readiness preserves the original ENOTCONN and pending SO_ERROR.
+                return 0;
+            },
+            [this, pending, socket_handle, pid, len, flags, trace](Kernel::HLERequestContext& ctx) {
+                // The worker only waits; never send on a descriptor that may have been closed
+                // and reused while the guest thread was asleep.
+                const auto it = created_sockets.find(socket_handle);
+                if (it == created_sockets.end() || it->second.IsLost() ||
+                    it->second.socket_fd != pending->fd ||
+                    it->second.connect_generation != pending->generation ||
+                    (it->second.ownerProcess != pid && !it->second.isGlobal)) {
+                    pending->result = TranslateError(WSAENOTSOCK);
+                } else if (pending->writable && it->second.blocking) {
+                    // Exactly one retry, after readiness; the first send sent no bytes.
+                    pending->result = SendToImpl(it->second, len, flags, 0,
+                                                 pending->payload, nullptr);
+                    if (pending->result >= 0) {
+                        it->second.connect_pending = false;
+                    }
+                }
+                if (const u32 event = NextSOCTraceEvent(trace); event != 0) {
+                    LOG_INFO(Service_SOC,
+                             "[L256-SOC] event={} op=send.pending_retry pid={} socket={} requested={} writable={} result={}",
+                             event, pid, socket_handle, len, pending->writable, pending->result);
+                }
+                IPC::RequestBuilder rb(ctx, 0x000A, 2, 0);
+                rb.Push(ResultSuccess);
+                rb.Push(pending->result);
+            });
+        return;
+    }
+#endif
+
+    if (IsSOCTraceCaller(ctx) && (ret != -6 || SampleSOCTrace(soc_trace_would_block))) {
+        if (const u32 event = NextSOCTraceEvent(true); event != 0) {
+            LOG_INFO(Service_SOC,
+                     "[L256-SOC] event={} op=send.single pid={} socket={} requested={} result={}",
+                     event, pid, socket_handle, len, ret);
+        }
+    }
     LOG_SEND_RECV(Service_SOC, "called, fd={}, ret={}", socket_handle, static_cast<s32>(ret));
 
     IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
@@ -1245,6 +1384,7 @@ void SOC_U::RecvFromOther(Kernel::HLERequestContext& ctx) {
 #endif // _WIN32
 
     bool needs_async = GetSocketBlocking(holder) && !dont_wait;
+    const bool soc_trace = IsSOCTraceCaller(ctx);
     struct AsyncData {
         // Input
         u32 len{};
@@ -1318,7 +1458,7 @@ void SOC_U::RecvFromOther(Kernel::HLERequestContext& ctx) {
             }
             return 0;
         },
-        [this, async_data](Kernel::HLERequestContext& ctx) {
+        [this, async_data, soc_trace, pid](Kernel::HLERequestContext& ctx) {
             if (async_data->ret == SOCKET_ERROR_VALUE) {
                 async_data->ret = TranslateError(async_data->recv_error);
             } else {
@@ -1331,6 +1471,14 @@ void SOC_U::RecvFromOther(Kernel::HLERequestContext& ctx) {
 #else
             (void)this;
 #endif
+            if (soc_trace && (async_data->ret != -6 || SampleSOCTrace(soc_trace_would_block))) {
+                if (const u32 event = NextSOCTraceEvent(true); event != 0) {
+                    LOG_INFO(Service_SOC,
+                             "[L256-SOC] event={} op=recv.other pid={} socket={} requested={} host_error={} result={}",
+                             event, pid, async_data->socket_handle, async_data->len,
+                             async_data->recv_error, async_data->ret);
+                }
+            }
             LOG_SEND_RECV(Service_SOC, "called, fd={}, ret={}", async_data->socket_handle,
                           static_cast<s32>(async_data->ret));
 
@@ -1371,6 +1519,7 @@ void SOC_U::RecvFrom(Kernel::HLERequestContext& ctx) {
 #endif // _WIN32
 
     bool needs_async = GetSocketBlocking(holder) && !dont_wait;
+    const bool soc_trace = IsSOCTraceCaller(ctx);
     struct AsyncData {
         // Input
         u32 len{};
@@ -1442,7 +1591,7 @@ void SOC_U::RecvFrom(Kernel::HLERequestContext& ctx) {
             }
             return 0;
         },
-        [this, async_data](Kernel::HLERequestContext& ctx) {
+        [this, async_data, soc_trace, pid](Kernel::HLERequestContext& ctx) {
 
 #ifdef _WIN32
             if (async_data->dont_wait && async_data->was_blocking) {
@@ -1460,6 +1609,14 @@ void SOC_U::RecvFrom(Kernel::HLERequestContext& ctx) {
             // Write only the data we received to avoid overwriting parts of the buffer with zeros
             async_data->output_buff.resize(total_received);
 
+            if (soc_trace && (async_data->ret != -6 || SampleSOCTrace(soc_trace_would_block))) {
+                if (const u32 event = NextSOCTraceEvent(true); event != 0) {
+                    LOG_INFO(Service_SOC,
+                             "[L256-SOC] event={} op=recv.single pid={} socket={} requested={} host_error={} result={}",
+                             event, pid, async_data->socket_handle, async_data->len,
+                             async_data->recv_error, async_data->ret);
+                }
+            }
             LOG_SEND_RECV(Service_SOC, "called, fd={}, ret={}", async_data->socket_handle,
                           static_cast<s32>(async_data->ret));
 
@@ -1480,6 +1637,7 @@ void SOC_U::Poll(Kernel::HLERequestContext& ctx) {
     const u32 pid = rp.PopPID();
     auto input_fds = rp.PopStaticBuffer();
 
+    const bool soc_trace = IsSOCTraceCaller(ctx);
     struct AsyncData {
         // Input
         s32 timeout;
@@ -1492,7 +1650,7 @@ void SOC_U::Poll(Kernel::HLERequestContext& ctx) {
 
         // Output
         s32 ret;
-        int poll_error;
+        int poll_error{};
     };
     auto async_data = std::make_shared<AsyncData>();
     async_data->timeout = timeout;
@@ -1520,6 +1678,10 @@ void SOC_U::Poll(Kernel::HLERequestContext& ctx) {
     }
 
     if (lost_sockets != 0) {
+        if (const u32 event = NextSOCTraceEvent(soc_trace); event != 0) {
+            LOG_INFO(Service_SOC, "[L256-SOC] event={} op=poll.lost pid={} count={} lost={}",
+                     event, pid, nfds, lost_sockets);
+        }
         for (auto& ctr_fd : async_data->ctr_fds) {
             ctr_fd.revents.hex = 0;
             ctr_fd.revents.pollnval.Assign(created_sockets.at(ctr_fd.fd).IsLost());
@@ -1543,12 +1705,39 @@ void SOC_U::Poll(Kernel::HLERequestContext& ctx) {
             }
             return 0;
         },
-        [async_data](Kernel::HLERequestContext& ctx) {
+        [this, async_data, soc_trace, pid](Kernel::HLERequestContext& ctx) {
+            const s32 native_result = async_data->ret;
+#ifndef _WIN32
+            (void)this;
+#endif
+            const bool trace_poll = soc_trace &&
+                (native_result != 0 || async_data->timeout != 0 ||
+                 SampleSOCTrace(soc_trace_idle_polls));
             // Now update the output 3ds_pollfd structure
             for (u32 i = 0; i < async_data->nfds; i++) {
+                const u32 requested = async_data->ctr_fds[i].events.hex;
+#ifdef _WIN32
+                const auto& native_poll = async_data->platform_pollfd[i];
+                if (native_result > 0 && (native_poll.revents & POLLWRNORM) &&
+                    !(native_poll.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                    auto it = created_sockets.find(async_data->ctr_fds[i].fd);
+                    if (it != created_sockets.end() && it->second.socket_fd == native_poll.fd) {
+                        it->second.connect_pending = false;
+                    }
+                }
+#endif
                 async_data->ctr_fds[i] = CTRPollFD::FromPlatform(async_data->ctr_fds[i].fd,
                                                                  async_data->platform_pollfd[i],
                                                                  async_data->has_libctru_bug[i]);
+                if (const u32 event = NextSOCTraceEvent(trace_poll); event != 0) {
+                    const auto& ctr = async_data->ctr_fds[i];
+                    const auto& native = async_data->platform_pollfd[i];
+                    LOG_INFO(Service_SOC,
+                             "[L256-SOC] event={} op=poll.fd pid={} socket={} timeout={} requested=0x{:X} host_events=0x{:X} host_revents=0x{:X} guest_revents=0x{:X} native_result={} host_error={}",
+                             event, pid, ctr.fd, async_data->timeout, requested,
+                             static_cast<u16>(native.events), static_cast<u16>(native.revents),
+                             ctr.revents.hex, native_result, async_data->poll_error);
+                }
             }
 
             std::vector<u8> output_fds(async_data->nfds * sizeof(CTRPollFD));
@@ -1763,6 +1952,10 @@ void SOC_U::Connect(Kernel::HLERequestContext& ctx) {
     }
     SocketHolder& holder = socket_holder_optional->get();
     const bool socket_blocking = GetSocketBlocking(holder);
+#ifdef _WIN32
+    const u64 connect_generation = ++holder.connect_generation;
+    const auto host_socket = holder.socket_fd;
+#endif
     const auto caller_thread = ctx.ClientThread();
     const auto caller_process = caller_thread ? caller_thread->owner_process.lock() : nullptr;
     const u64 title_id =
@@ -1787,6 +1980,10 @@ void SOC_U::Connect(Kernel::HLERequestContext& ctx) {
         u64 title_id;
         u32 diagnostic_event;
         bool socket_blocking;
+#ifdef _WIN32
+        u64 connect_generation;
+        SocketHolder::SOCKET host_socket;
+#endif
 
         // Output
         s32 ret{};
@@ -1799,6 +1996,10 @@ void SOC_U::Connect(Kernel::HLERequestContext& ctx) {
     async_data->title_id = title_id;
     async_data->diagnostic_event = diagnostic_event;
     async_data->socket_blocking = socket_blocking;
+#ifdef _WIN32
+    async_data->connect_generation = connect_generation;
+    async_data->host_socket = host_socket;
+#endif
 
     CTRSockAddr ctr_input_addr;
     std::memcpy(&ctr_input_addr, input_addr_buf.data(),
@@ -1806,6 +2007,14 @@ void SOC_U::Connect(Kernel::HLERequestContext& ctx) {
 
     async_data->input_addr = CTRSockAddr::ToPlatform(ctr_input_addr);
     async_data->socket_handle = socket_handle;
+    if (const u32 event = NextSOCTraceEvent(registration_diagnostics); event != 0) {
+        const auto& address = async_data->input_addr.first;
+        const unsigned port = address.ss_family == AF_INET
+            ? ntohs(reinterpret_cast<const sockaddr_in*>(&address)->sin_port) : 0;
+        LOG_INFO(Service_SOC,
+                 "[L256-SOC] event={} op=connect.begin pid={} socket={} blocking={} family={} port={}",
+                 event, pid, socket_handle, socket_blocking, address.ss_family, port);
+    }
 
     ctx.RunAsync(
         [async_data](Kernel::HLERequestContext& ctx) {
@@ -1815,7 +2024,21 @@ void SOC_U::Connect(Kernel::HLERequestContext& ctx) {
             async_data->connect_error = (async_data->ret == SOCKET_ERROR_VALUE) ? GET_ERRNO : 0;
             return 0;
         },
-        [async_data](Kernel::HLERequestContext& ctx) {
+        [this, async_data](Kernel::HLERequestContext& ctx) {
+#ifdef _WIN32
+            auto socket = created_sockets.find(async_data->socket_handle);
+            if (socket != created_sockets.end() &&
+                socket->second.socket_fd == async_data->host_socket &&
+                socket->second.connect_generation == async_data->connect_generation) {
+                auto& current = socket->second;
+                current.connect_pending = current.is_stream && !async_data->socket_blocking &&
+                    (async_data->connect_error == WSAEWOULDBLOCK ||
+                     async_data->connect_error == WSAEINPROGRESS ||
+                     async_data->connect_error == WSAEALREADY);
+            }
+#else
+            (void)this;
+#endif
             const int original_result = TranslateError(async_data->connect_error);
             bool compatibility_mapping = false;
             if (async_data->ret != 0) {
@@ -1830,6 +2053,12 @@ void SOC_U::Connect(Kernel::HLERequestContext& ctx) {
 #endif
             }
 
+            if (const u32 event = NextSOCTraceEvent(async_data->diagnostic_event != 0); event != 0) {
+                LOG_INFO(Service_SOC,
+                         "[L256-SOC] event={} op=connect.end pid={} socket={} host_error={} result={}",
+                         event, async_data->pid, async_data->socket_handle,
+                         async_data->connect_error, async_data->ret);
+            }
             if (async_data->diagnostic_event != 0) {
                 const u32 end_event = Service::Level256RegistrationDiagnostics::NextEventId();
                 if (end_event != 0) {
@@ -1910,6 +2139,9 @@ void SOC_U::GetSockOpt(Kernel::HLERequestContext& ctx) {
     SocketHolder& holder = socket_holder_optional->get();
 
     s32 err = 0;
+    int host_error = 0;
+    int pending_error = 0;
+    bool pending_error_valid = false;
 
     std::vector<u8> optval(optlen);
 
@@ -1927,14 +2159,33 @@ void SOC_U::GetSockOpt(Kernel::HLERequestContext& ctx) {
         err = ::getsockopt(holder.socket_fd, level_opt.first, level_opt.second,
                            reinterpret_cast<char*>(platform_data.data()), &platform_data_size);
         if (err == SOCKET_ERROR_VALUE) {
-            err = TranslateError(GET_ERRNO);
+            host_error = GET_ERRNO;
+            err = TranslateError(host_error);
         } else {
             platform_data.resize(static_cast<std::size_t>(platform_data_size));
+            if (level_opt.first == SOL_SOCKET && level_opt.second == SO_ERROR &&
+                platform_data.size() == sizeof(pending_error)) {
+                std::memcpy(&pending_error, platform_data.data(), sizeof(pending_error));
+                pending_error_valid = true;
+#ifdef _WIN32
+                if (pending_error != 0) {
+                    holder.connect_pending = false;
+                }
+#endif
+            }
             TranslateSockOptDataFromPlatform(optval, platform_data, level_opt.first,
                                              level_opt.second);
         }
     }
 
+    if (level == SOC_SOL_SOCKET && optname == 0x1009) {
+        if (const u32 event = NextSOCTraceEvent(IsSOCTraceCaller(ctx)); event != 0) {
+            LOG_INFO(Service_SOC,
+                     "[L256-SOC] event={} op=so_error pid={} socket={} syscall_host_error={} result={} pending_valid={} pending_host_error={} guest_len={}",
+                     event, pid, socket_handle, host_error, err, pending_error_valid,
+                     pending_error, optval.size());
+        }
+    }
     LOG_DEBUG(Service_SOC, "called, pid={}, fd={}, ret={}", pid, socket_handle,
               static_cast<s32>(err));
 

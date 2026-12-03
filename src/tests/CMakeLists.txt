@@ -15,6 +15,7 @@ add_executable(tests
     core/rpc/savestate_packet.cpp
     core/arm/fastinterp.cpp
     core/file_sys/path_parser.cpp
+    core/file_sys/delay_generator.cpp
     core/file_sys/certificate.cpp
     core/file_sys/bundle_cia.cpp
     core/hle/service/am/bundle_cia_handler.cpp

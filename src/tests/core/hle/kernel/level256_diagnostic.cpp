@@ -6,6 +6,7 @@
 #include "core/core_timing.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/level256_diagnostic.h"
+#include "core/hle/kernel/svc_result_diagnostics.h"
 #include "core/hle/kernel/level256_start_scan_diagnostic.h"
 #include "core/hle/kernel/luma3ds/level256_memory_operations.h"
 #include "core/hle/kernel/process.h"
@@ -1157,4 +1158,17 @@ TEST_CASE("Level256 CTRPF arbiter trace is bounded and opt-in to official plugin
     REQUIRE_FALSE(Kernel::ShouldLogLevel256ArbiterDiagnostic(
         true, Kernel::LEVEL256_CTRPF_ARBITER_DIAGNOSTIC_LIMIT));
     REQUIRE_FALSE(Kernel::ShouldLogLevel256ArbiterDiagnostic(false, 0));
+}
+
+TEST_CASE("Only the missing OpenProcess target result is a routine lookup failure",
+          "[core][kernel][diagnostic]") {
+    using Kernel::IsOpenProcessTargetNotFound;
+    using Kernel::OpenProcessTargetNotFound;
+    CHECK(OpenProcessTargetNotFound.raw == 0xD9001818);
+    CHECK(OpenProcessTargetNotFound.IsError());
+    CHECK(IsOpenProcessTargetNotFound(0x33, 0xD9001818));
+    CHECK_FALSE(IsOpenProcessTargetNotFound(0x33, 0xD8E007F7));
+    CHECK_FALSE(IsOpenProcessTargetNotFound(0x33, 0));
+    CHECK_FALSE(IsOpenProcessTargetNotFound(0xA0, 0xD9001818));
+    CHECK_FALSE(IsOpenProcessTargetNotFound(0x23, 0xD9001818));
 }

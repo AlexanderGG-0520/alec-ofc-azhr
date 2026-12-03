@@ -44,12 +44,22 @@ struct SocketHolder {
 
     u32 ownerProcess = 0;
 
+    // Host-only connection state; never restore a pending host connection from a savestate.
+    bool is_stream = false;
+    bool connect_pending = false;
+    u64 connect_generation = 0;
+
     /// Descriptor of a socket whose host socket was lost in a savestate load. Every host call on
     /// it fails, which the guest sees as an error on that socket.
     static constexpr SOCKET LostSocket = static_cast<SOCKET>(-1);
 
     bool IsLost() const {
         return socket_fd == LostSocket;
+    }
+
+    bool CanWaitForPendingConnect(bool dont_wait, bool has_destination) const {
+        return is_stream && connect_pending && blocking && !dont_wait && !has_destination &&
+               !IsLost();
     }
 
 private:
@@ -61,6 +71,9 @@ private:
         ar & ownerProcess;
         if (Archive::is_loading::value) {
             socket_fd = LostSocket;
+            is_stream = false;
+            connect_pending = false;
+            connect_generation = 0;
         }
     }
     friend class boost::serialization::access;

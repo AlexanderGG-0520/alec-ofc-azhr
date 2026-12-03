@@ -29,7 +29,9 @@ public:
              std::function<void(const std::string&)> ywb_commit_hook_ = {})
         : file(new FileUtil::IOFile(std::move(file_))), yw2_save_path(std::move(yw2_save_path_)),
           ywb_save_path(std::move(ywb_save_path_)), ywb_commit_hook(std::move(ywb_commit_hook_)) {
-        delay_generator = std::move(delay_generator_);
+        if (delay_generator_) {
+            delay_generator = std::move(delay_generator_);
+        }
         mode.hex = mode_.hex;
     }
 
