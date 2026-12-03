@@ -2,7 +2,7 @@
 # Find a compiler cache from a successful release workflow on a sibling branch.
 # Called only when the current branch's actions/cache misses.
 set -euo pipefail
-if [[ $# -ne 1 || ! "$1" =~ ^yw-ccache-v1-(windows-msys2|macos-(arm64|x86_64)|android-arm64|arch-x86_64|macos-universal)$ ]]; then
+if [[ $# -ne 1 || ! "$1" =~ ^yw-ccache-v1-(windows-msys2|macos-(arm64|x86_64)|android-arm64|arch-x86_64|macos-universal|linux-appimage(-wayland)?)$ ]]; then
   echo "Usage: $0 <validated yw-ccache-v1-* artifact name>" >&2
   exit 2
 fi

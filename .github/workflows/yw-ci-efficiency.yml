@@ -1,0 +1,29 @@
+name: YW CI efficiency policy
+
+on:
+  pull_request:
+    branches: [integration/yw]
+    paths:
+      - '.github/workflows/yw-release.yml'
+      - '.github/workflows/build.yml'
+      - '.github/workflows/yw-ci-efficiency.yml'
+      - '.github/scripts/find-cross-release-ccache.sh'
+      - '.github/scripts/test-find-cross-release-ccache.sh'
+      - '.github/scripts/test-yw-ci-efficiency.py'
+      - 'docs/ci/yw-release-efficiency.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test cache provenance selection
+        run: bash .github/scripts/test-find-cross-release-ccache.sh
+      - name: Install YAML parser
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+      - name: Validate release workflow policy
+        run: python3 .github/scripts/test-yw-ci-efficiency.py
