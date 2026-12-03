@@ -302,6 +302,57 @@ std::optional<QString> UpdateChecker::ArchiveInstallRoot(const QString& executab
 #endif
 }
 
+bool UpdateChecker::StartWindowsInstaller(const QString& verified_file, qint64 parent_pid) {
+#ifdef _WIN32
+    const QFileInfo file(verified_file);
+    if (!file.isFile() || file.isSymLink() || parent_pid <= 0) return false;
+    const QString powershell = QDir(qEnvironmentVariable("SystemRoot")).filePath(
+        QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe"));
+    if (!QFileInfo(powershell).isFile()) return false;
+
+    // Pass paths as data, not interpolated PowerShell source.
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("AZAHAR_YW_UPDATE_INSTALLER"),
+                       QDir::toNativeSeparators(file.absoluteFilePath()));
+    environment.insert(QStringLiteral("AZAHAR_YW_UPDATE_PID"), QString::number(parent_pid));
+    const auto script = QString::fromUtf8(R"PS(
+$ErrorActionPreference = 'Stop'
+try {
+    $parent = Get-Process -Id ([int]$env:AZAHAR_YW_UPDATE_PID) -ErrorAction SilentlyContinue
+    if ($null -ne $parent) {
+        try {
+            if (-not $parent.WaitForExit(120000)) {
+                throw 'Azahar did not exit within 120 seconds.'
+            }
+        } finally {
+            $parent.Dispose()
+        }
+    }
+    Start-Process -FilePath $env:AZAHAR_YW_UPDATE_INSTALLER -ErrorAction Stop
+} catch {
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][System.Windows.Forms.MessageBox]::Show(
+        ("Automatic update failed: " + $_.Exception.Message +
+         "`nAfter Azahar exits, open the installer manually:`n" + $env:AZAHAR_YW_UPDATE_INSTALLER),
+        'Azahar Update')
+    exit 1
+}
+)PS");
+    const QByteArray utf16(reinterpret_cast<const char*>(script.utf16()),
+                           script.size() * static_cast<qsizetype>(sizeof(char16_t)));
+    QProcess helper;
+    helper.setProgram(powershell);
+    helper.setWorkingDirectory(file.absolutePath());
+    helper.setProcessEnvironment(environment);
+    helper.setArguments({QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
+                         QStringLiteral("-WindowStyle"), QStringLiteral("Hidden"),
+                         QStringLiteral("-EncodedCommand"), QString::fromLatin1(utf16.toBase64())});
+    return helper.startDetached();
+#else
+    return false;
+#endif
+}
+
 bool UpdateChecker::StartArchiveUpdate(const QString& verified_file, const QString& root,
                                        const QString& user_directory, qint64 parent_pid) {
 #if defined(_WIN32) || defined(__APPLE__)

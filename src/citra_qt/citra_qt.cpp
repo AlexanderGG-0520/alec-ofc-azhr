@@ -5257,15 +5257,14 @@ void GMainWindow::OnEmulatorUpdateAvailable() {
                 tr("Close Azahar and open the verified installer?"),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes ||
             emu_thread || bundle_operation_running) return;
-        // Keep the installer alive after normal application shutdown.
+        // Closing the window does not mean the Windows process has exited.
+        // Use an independent helper so the installer never races our shutdown.
         if (!close()) return;
         temporary.setAutoRemove(false);
-        const auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(
-            nullptr, L"open", reinterpret_cast<LPCWSTR>(downloaded.utf16()),
-            nullptr, nullptr, SW_SHOWNORMAL));
-        if (result <= 32) {
+        if (!UpdateChecker::StartWindowsInstaller(downloaded, QCoreApplication::applicationPid())) {
             QMessageBox::warning(nullptr, tr("Update"),
-                tr("Could not launch the installer. Open it manually:\n%1").arg(downloaded));
+                tr("Could not launch the update helper. After Azahar exits, open the installer "
+                   "manually:\n%1").arg(downloaded));
         }
     }
 #endif
