@@ -2,7 +2,7 @@
 # Find a compiler cache from a successful release workflow on a sibling branch.
 # Called only when the current branch's actions/cache misses.
 set -euo pipefail
-if [[ $# -ne 1 || ! "$1" =~ ^yw-ccache-v1-(windows-msys2|macos-(arm64|x86_64)|android-arm64|arch-x86_64|macos-universal)$ ]]; then
+if [[ $# -ne 1 || ! "$1" =~ ^yw-ccache-v1-(windows-msys2|macos-(arm64|x86_64)|android-arm64|arch-x86_64|macos-universal|linux-appimage(-wayland)?)$ ]]; then
   echo "Usage: $0 <validated yw-ccache-v1-* artifact name>" >&2
   exit 2
 fi
@@ -12,8 +12,16 @@ artifact_name="$1"
 echo 'run_id=' >> "$GITHUB_OUTPUT"
 
 # Optional warm start. API errors or absent artifacts must not break a release.
-if ! command -v gh >/dev/null 2>&1 || [[ -z "${GH_TOKEN:-}" ]]; then
-  echo 'Cross-release ccache: GitHub CLI/token unavailable; cold build.'
+if [[ -z "${GH_TOKEN:-}" ]]; then
+  echo 'Cross-release ccache: GitHub token unavailable; cold build.'
+  exit 0
+fi
+if ! command -v gh >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1; then
+    python3 "$(dirname "${BASH_SOURCE[0]}")/find-cross-release-ccache.py" "$artifact_name"
+  else
+    echo 'Cross-release ccache: no GitHub CLI or Python; cold build.'
+  fi
   exit 0
 fi
 

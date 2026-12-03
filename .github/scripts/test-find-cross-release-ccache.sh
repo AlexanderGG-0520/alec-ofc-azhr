@@ -29,4 +29,8 @@ if bash "$script_dir/find-cross-release-ccache.sh" untrusted 2>/dev/null; then
   echo 'Rejected artifact name was accepted' >&2
   exit 1
 fi
+for target in linux-appimage linux-appimage-wayland; do
+  bash "$script_dir/find-cross-release-ccache.sh" "yw-ccache-v1-$target"
+  [[ "$(tail -n1 "$tmp/output")" == 'run_id=103' ]]
+done
 echo 'Cross-release ccache discovery tests passed.'
