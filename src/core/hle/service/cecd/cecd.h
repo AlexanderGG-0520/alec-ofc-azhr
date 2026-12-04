@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <boost/serialization/version.hpp>
 #include "core/core_timing.h"
 #include "common/bit_field.h"
 #include "common/common_funcs.h"
@@ -228,6 +229,15 @@ public:
         NdmStatusIdle = 1,
         NdmStatusSuspending = 2,
         NdmStatusSuspended = 3,
+    };
+
+    // GetCecdState returns the abbreviated CECD state, not the NDM daemon status.
+    enum class CecStateAbbreviated : u32 {
+        Idle = 1,
+        Inactive = 2,
+        Scanning = 3,
+        WirelessReady = 4,
+        Other = 5,
     };
 
     union CecOpenMode {
@@ -673,6 +683,9 @@ private:
     std::shared_ptr<Kernel::Event> cecinfo_event;
     std::shared_ptr<Kernel::Event> cecinfosys_event;
     std::shared_ptr<Kernel::Event> change_state_event;
+    CecStateAbbreviated cec_state = CecStateAbbreviated::Idle;
+
+    bool ApplyCecStateCommand(CecCommand command);
 
     std::mutex streetpass_mutex;
     // Peers eligible in the last room-game-presence snapshot; rearm on game stop/leave.
@@ -700,5 +713,6 @@ void InstallInterfaces(Core::System& system);
 } // namespace Service::CECD
 
 SERVICE_CONSTRUCT(Service::CECD::Module)
+BOOST_CLASS_VERSION(Service::CECD::Module, 1)
 BOOST_CLASS_EXPORT_KEY(Service::CECD::Module)
 BOOST_CLASS_EXPORT_KEY(Service::CECD::Module::SessionData)

@@ -40,12 +40,17 @@ SERIALIZE_EXPORT_IMPL(Service::CECD::Module::SessionData)
 namespace Service::CECD {
 
 template <class Archive>
-void Module::serialize(Archive& ar, const unsigned int) {
+void Module::serialize(Archive& ar, const unsigned int version) {
     DEBUG_SERIALIZATION_POINT;
     ar & cecd_system_save_data_archive;
     ar & cecinfo_event;
     ar & cecinfosys_event;
     ar & change_state_event;
+    if (version >= 1) {
+        ar & cec_state;
+    } else if constexpr (Archive::is_loading::value) {
+        cec_state = CecStateAbbreviated::Idle;
+    }
 }
 SERIALIZE_IMPL(Module)
 
@@ -1612,6 +1617,65 @@ void Module::Interface::ReadData(Kernel::HLERequestContext& ctx) {
               dest_buffer_size, info_type, param_buffer_size);
 }
 
+namespace {
+
+// Minimal synchronous HLE approximation. No physical wireless scan is modeled here.
+// Keep unsupported commands on their existing compatibility path.
+constexpr bool GetCecCommandTarget(Module::CecCommand command,
+                                   Module::CecStateAbbreviated& target) {
+    using Command = Module::CecCommand;
+    using State = Module::CecStateAbbreviated;
+    switch (command) {
+    case Command::Start:
+    case Command::ResetStart:
+    case Command::NdmResume:
+    case Command::DaemonStart:
+    case Command::StopWait:
+    case Command::Stop:
+    case Command::StopForce:
+    case Command::StopForceWait:
+        target = State::Idle;
+        return true;
+    case Command::OverBoss:
+    case Command::OverBossForce:
+    case Command::OverBossForceWait:
+        target = State::Inactive;
+        return true;
+    default:
+        return false;
+    }
+}
+
+constexpr bool CheckCecCommandTargets() {
+    using Command = Module::CecCommand;
+    using State = Module::CecStateAbbreviated;
+    auto state = State::Idle;
+    return GetCecCommandTarget(Command::OverBoss, state) && state == State::Inactive &&
+           GetCecCommandTarget(Command::Stop, state) && state == State::Idle &&
+           GetCecCommandTarget(Command::OverBossForceWait, state) && state == State::Inactive &&
+           !GetCecCommandTarget(Command::Rescan, state) && state == State::Inactive &&
+           GetCecCommandTarget(Command::Start, state) && state == State::Idle;
+}
+static_assert(CheckCecCommandTargets());
+
+} // namespace
+
+bool Module::ApplyCecStateCommand(CecCommand command) {
+    auto target = cec_state;
+    if (!GetCecCommandTarget(command, target)) {
+        return false;
+    }
+    const auto previous = cec_state;
+    cec_state = target;
+    // Complete synchronously, including idempotent requests: callers may already
+    // be waiting for the command to finish even when the abbreviated state is unchanged.
+    change_state_event->Signal();
+    LOG_DEBUG(Service_CECD, "CECD state command={} previous={} current={}",
+              GetCecCommandAsString(command), static_cast<u32>(previous),
+              static_cast<u32>(cec_state));
+    return true;
+}
+
 void Module::Interface::Start(Kernel::HLERequestContext& ctx) {
     cecd->ProcessPendingStreetPassPackets();
 
@@ -1622,20 +1686,28 @@ void Module::Interface::Start(Kernel::HLERequestContext& ctx) {
         cecd->BroadcastAllOutboxMessages();
     }
 
+    const bool handled = cecd->ApplyCecStateCommand(command);
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
     rb.Push(ResultSuccess);
 
-    LOG_WARNING(Service_CECD, "(STUBBED) called, command={}", cecd->GetCecCommandAsString(command));
+    if (!handled) {
+        LOG_WARNING(Service_CECD, "(STUBBED) called, command={}",
+                    cecd->GetCecCommandAsString(command));
+    }
 }
 
 void Module::Interface::Stop(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
     const CecCommand command = rp.PopEnum<CecCommand>();
 
+    const bool handled = cecd->ApplyCecStateCommand(command);
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
     rb.Push(ResultSuccess);
 
-    LOG_WARNING(Service_CECD, "(STUBBED) called, command={}", cecd->GetCecCommandAsString(command));
+    if (!handled) {
+        LOG_WARNING(Service_CECD, "(STUBBED) called, command={}",
+                    cecd->GetCecCommandAsString(command));
+    }
 }
 
 void Module::Interface::GetCecInfoBuffer(Kernel::HLERequestContext& ctx) {
@@ -1659,9 +1731,9 @@ void Module::Interface::GetCecdState(Kernel::HLERequestContext& ctx) {
 
     IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
     rb.Push(ResultSuccess);
-    rb.PushEnum(CecdState::NdmStatusIdle);
+    rb.PushEnum(cecd->cec_state);
 
-    LOG_WARNING(Service_CECD, "(STUBBED) called");
+    LOG_DEBUG(Service_CECD, "state={}", static_cast<u32>(cecd->cec_state));
 }
 
 void Module::Interface::GetCecInfoEventHandle(Kernel::HLERequestContext& ctx) {
@@ -1683,7 +1755,7 @@ void Module::Interface::GetChangeStateEventHandle(Kernel::HLERequestContext& ctx
     rb.Push(ResultSuccess);
     rb.PushCopyObjects(cecd->change_state_event);
 
-    LOG_WARNING(Service_CECD, "(STUBBED) called");
+    LOG_DEBUG(Service_CECD, "called");
 }
 
 void Module::Interface::OpenAndWrite(Kernel::HLERequestContext& ctx) {
