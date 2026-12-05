@@ -755,6 +755,17 @@ jobs:
           path: arch-package
       - name: Verify preserved Arch package
         run: python3 .github/scripts/verify-yw-arch-package.py arch-package "$VERSION" "$GITHUB_SHA"
+      - name: Install headless X11 runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool libxcb-cursor0 libgl1 libegl1
+      - name: Smoke test release AppImages
+        shell: bash
+        run: |
+          set -euo pipefail
+          for variant in appimage appimage-wayland; do
+            xvfb-run -a bash .ci/appimage-smoke.sh "release-assets/azahar-${VERSION}-linux-${variant}.AppImage"
+          done
       - name: Validate payload and compute checksums
         shell: bash
         run: |

@@ -83,7 +83,7 @@ jobs:
       CCACHE_SLOPPINESS: time_macros
       OS: linux
       TARGET: ${{ matrix.target }}
-      SHOULD_RUN: ${{ (matrix.target != 'appimage-wayland' || github.ref_type == 'tag') }}
+      SHOULD_RUN: ${{ (matrix.target != 'appimage-wayland' || github.ref_type == 'tag' || github.ref_name == 'fix/yw-appimage-startup' || github.head_ref == 'fix/yw-appimage-startup') }}
       CACHE_ENABLED: ${{ github.ref_type != 'tag' }}
     steps:
       - uses: actions/checkout@v6
@@ -131,6 +131,31 @@ jobs:
           subject-path: |
             artifacts/*.AppImage
           sbom-path: artifacts/linux-x86_64-${{ matrix.target }}.spdx.json
+
+  linux-appimage-smoke:
+    runs-on: ubuntu-latest
+    needs: linux-x86_64
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-x86_64-appimage
+          path: appimages
+      - uses: actions/download-artifact@v7
+        if: github.ref_type == 'tag' || github.ref_name == 'fix/yw-appimage-startup' || github.head_ref == 'fix/yw-appimage-startup'
+        with:
+          name: linux-x86_64-appimage-wayland
+          path: appimages
+      - name: Install headless X11 runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool libxcb-cursor0 libgl1 libegl1
+      - name: Smoke test packaged Qt startup
+        run: |
+          set -euo pipefail
+          for image in appimages/*.AppImage; do
+            xvfb-run -a bash .ci/appimage-smoke.sh "$image"
+          done
 
   linux-arm64:
     runs-on: ubuntu-24.04-arm
