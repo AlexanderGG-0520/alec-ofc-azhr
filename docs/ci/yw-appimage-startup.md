@@ -45,3 +45,15 @@ Runtime regression: on NVIDIA Wayland, start the new AppImage without the
 manual Qt workaround or OBS injection, launch a game with OpenGL, resize and
 switch layouts, stop/restart the game, then test Vulkan and XWayland.
 The Xvfb smoke test does not exercise the NVIDIA-specific path.
+
+## Linux startup preferences
+
+Configuration > General > UI > Linux Qt Compatibility (Restart Required)
+provides Automatic / Wayland / X11 (XWayland), Qt shader disk cache disable,
+and an opt-out for the automatic NVIDIA Wayland OpenGL workaround.
+Preferences are stored in the global UI section of qt-config.ini and read before
+QApplication. Automatic and cache enabled are defaults. Explicit external
+Qt environment variables are preserved; Qt's -platform CLI option takes
+precedence over the configured platform. If a platform fails to start, use
+`-platform xcb` where X11 is available, or edit the global configuration.
+These settings do not alter the emulator's shader cache or OBS injection.

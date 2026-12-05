@@ -15,6 +15,7 @@
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QSettings>
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
 #include <QTemporaryDir>
@@ -5445,6 +5446,34 @@ static Qt::HighDpiScaleFactorRoundingPolicy GetHighDpiRoundingPolicy() {
 #endif
 }
 
+#if defined(__linux__) && !defined(ANDROID)
+// QPA and Qt's shader cache are initialized before the main window loads
+// QtConfig. Read only these global startup preferences from the same INI.
+static void ApplyLinuxQtStartupPreferences() {
+    const auto config_dir = FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir);
+    QSettings config(QString::fromStdString(config_dir + "/qt-config.ini"), QSettings::IniFormat);
+    config.beginGroup(QStringLiteral("UI"));
+    const auto read = [&config](const QString& key, const QVariant& fallback) {
+        return config.value(key + QStringLiteral("/default"), false).toBool()
+                   ? fallback
+                   : config.value(key, fallback);
+    };
+    const auto platform = read(QStringLiteral("qt_platform"), QString{}).toString();
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") &&
+        (platform == QStringLiteral("wayland") || platform == QStringLiteral("xcb"))) {
+        qputenv("QT_QPA_PLATFORM", platform.toLatin1());
+    }
+    if (!qEnvironmentVariableIsSet("QT_DISABLE_SHADER_DISK_CACHE") &&
+        read(QStringLiteral("disable_qt_shader_disk_cache"), false).toBool()) {
+        qputenv("QT_DISABLE_SHADER_DISK_CACHE", "1");
+    }
+    if (read(QStringLiteral("disable_nvidia_wayland_gl_workaround"), false).toBool() &&
+        !qEnvironmentVariableIsSet("AZAHAR_DISABLE_WAYLAND_GL_WORKAROUND")) {
+        qputenv("AZAHAR_DISABLE_WAYLAND_GL_WORKAROUND", "1");
+    }
+}
+#endif
+
 #if defined(__linux__) && defined(ENABLE_OPENGL)
 // Qt's Wayland EGL integration disables threaded OpenGL on NVIDIA desktops
 // due to a Qt Quick resize issue (QTBUG-95817). Our Qt Widgets renderer
@@ -5514,6 +5543,9 @@ int LaunchQtFrontend(int argc, char* argv[]) {
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
 #endif
 
+#if defined(__linux__) && !defined(ANDROID)
+    ApplyLinuxQtStartupPreferences();
+#endif
 #if defined(__linux__) && defined(ENABLE_OPENGL)
     const bool nvidia_wayland_gl_workaround = ConfigureNvidiaWaylandOpenGL(argc, argv);
 #endif
