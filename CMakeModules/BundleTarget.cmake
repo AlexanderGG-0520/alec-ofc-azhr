@@ -115,7 +115,19 @@ if (BUNDLE_TARGET_EXECUTE)
 
         if (enable_qt)
             # Find qmake to make sure the plugin uses the right version of Qt.
-            find_program(qmake_executable qmake6 PATHS "${QT_HOST_PATH}/bin")
+            if (DEFINED ENV{YW_QT_SDK_PREFIX})
+                find_program(qmake_executable NAMES qmake6 qmake
+                    PATHS "$ENV{YW_QT_SDK_PREFIX}/bin" NO_DEFAULT_PATH REQUIRED)
+                execute_process(COMMAND "${qmake_executable}" -query QT_VERSION
+                    OUTPUT_VARIABLE sdk_qt_version OUTPUT_STRIP_TRAILING_WHITESPACE
+                    COMMAND_ERROR_IS_FATAL ANY)
+                if (NOT sdk_qt_version STREQUAL "6.12.1")
+                    message(FATAL_ERROR "Unexpected experimental packaging Qt: ${sdk_qt_version}")
+                endif()
+                message(STATUS "Experimental packaging Qt: ${sdk_qt_version}")
+            else()
+                find_program(qmake_executable qmake6 PATHS "${QT_HOST_PATH}/bin")
+            endif()
 
             set(extra_linuxdeploy_env "QMAKE=${qmake_executable}")
             set(extra_linuxdeploy_args --plugin qt)

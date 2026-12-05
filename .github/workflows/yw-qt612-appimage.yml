@@ -1,0 +1,82 @@
+name: YW Qt 6.12.1 AppImage experiment
+
+on:
+  push:
+    branches: [experiment/yw-qt612-appimage]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wayland-appimage:
+    runs-on: ubuntu-latest
+    container:
+      image: opensauce04/azahar-build-environment:latest
+      options: -u 1001
+    env:
+      TARGET: appimage-wayland
+      OS: linux
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: yw-qt6121-appimage-${{ github.sha }}
+          restore-keys: yw-qt6121-appimage-
+      - uses: actions/cache@v5
+        with:
+          path: .qt-sdk
+          key: yw-qt-sdk-linux-x64-6.12.1-v1
+      - name: Install and validate exact Qt SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! find "$PWD/.qt-sdk/6.12.1" -path '*/bin/qmake' -type f -print -quit 2>/dev/null | grep -q .; then
+            python3 -m pip install --target "$PWD/.aqt" aqtinstall
+            PYTHONPATH="$PWD/.aqt" python3 -m aqt -c CMakeModules/aqt_config.ini install-qt --outputdir "$PWD/.qt-sdk" linux desktop 6.12.1 linux_gcc_64 -m qtmultimedia
+          fi
+          qmake="$(find "$PWD/.qt-sdk/6.12.1" -path '*/bin/qmake' -type f -print -quit)"
+          test -n "$qmake"
+          prefix="$(dirname "$(dirname "$qmake")")"
+          test "$("$qmake" -query QT_VERSION)" = 6.12.1
+          test -f "$prefix/plugins/platforms/libqwayland.so"
+          echo "YW_QT_SDK_PREFIX=$prefix" >> "$GITHUB_ENV"
+          echo "Qt SDK: $prefix"
+      - name: Build and package experimental AppImage
+        run: ./.ci/linux.sh
+      - name: Verify packaged Wayland support
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s build/bundle/azahar.AppImage
+          find build/AppDir-azahar -name libqwayland.so -print | grep -q .
+          find build/AppDir-azahar -name libQt6Core.so\* -print
+          mkdir -p artifacts
+          cp build/bundle/azahar.AppImage artifacts/azahar-wayland-qt6.12.1.AppImage
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x86_64-appimage-wayland-qt6.12.1
+          path: artifacts/azahar-wayland-qt6.12.1.AppImage
+          if-no-files-found: error
+          compression-level: 0
+  startup-smoke:
+    needs: wayland-appimage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-x86_64-appimage-wayland-qt6.12.1
+          path: artifacts
+      - name: Install X11 runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool libxcb-cursor0 libgl1 libegl1 libopengl0
+      - name: Test packaged GUI startup on X11
+        run: xvfb-run -a bash .ci/appimage-smoke.sh artifacts/azahar-wayland-qt6.12.1.AppImage
