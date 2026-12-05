@@ -149,13 +149,15 @@ jobs:
       - name: Install headless X11 runtime
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth xdotool libxcb-cursor0 libgl1 libegl1
+          sudo apt-get install -y xvfb xauth xdotool libxcb-cursor0 libgl1 libegl1 libopengl0
       - name: Smoke test packaged Qt startup
         run: |
           set -euo pipefail
+          failed=0
           for image in appimages/*.AppImage; do
-            xvfb-run -a bash .ci/appimage-smoke.sh "$image"
+            xvfb-run -a bash .ci/appimage-smoke.sh "$image" || failed=1
           done
+          exit "$failed"
 
   linux-arm64:
     runs-on: ubuntu-24.04-arm

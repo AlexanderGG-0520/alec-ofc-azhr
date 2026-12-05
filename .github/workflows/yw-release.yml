@@ -758,14 +758,16 @@ jobs:
       - name: Install headless X11 runtime
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth xdotool libxcb-cursor0 libgl1 libegl1
+          sudo apt-get install -y xvfb xauth xdotool libxcb-cursor0 libgl1 libegl1 libopengl0
       - name: Smoke test release AppImages
         shell: bash
         run: |
           set -euo pipefail
+          failed=0
           for variant in appimage appimage-wayland; do
-            xvfb-run -a bash .ci/appimage-smoke.sh "release-assets/azahar-${VERSION}-linux-${variant}.AppImage"
+            xvfb-run -a bash .ci/appimage-smoke.sh "release-assets/azahar-${VERSION}-linux-${variant}.AppImage" || failed=1
           done
+          exit "$failed"
       - name: Validate payload and compute checksums
         shell: bash
         run: |

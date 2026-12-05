@@ -24,3 +24,24 @@ If the process segfaults, capture the backtrace with `coredumpctl info`.
 Do not share account secrets or keys from logs.
 
 Reference: https://github.com/linuxdeploy/linuxdeploy-plugin-qt#environment-variables
+
+
+## NVIDIA desktop Wayland OpenGL
+
+Qt's Wayland EGL integration can report threaded OpenGL as unsupported on NVIDIA
+desktops (QTBUG-95817), before Azahar tries creating its shared contexts.
+The Qt frontend now automatically applies the process-local Qt compatibility
+switch before QApplication when the requested/session platform is Wayland,
+a desktop is identified, and the NVIDIA kernel driver is present.
+This is a targeted workaround, not a driver fix; hybrid systems may match even
+when the actual EGL vendor is different. The regular QPA selection, context
+creation, sharing, make-current and GL version checks remain intact.
+To opt out, set AZAHAR_DISABLE_WAYLAND_GL_WORKAROUND (any value), and unset
+QT_OPENGL_NO_SANITY_CHECK if supplied externally. Qt interprets the latter by
+presence, not its numeric value.
+Do not force Qt shader cache disabling or OBS injection globally.
+
+Runtime regression: on NVIDIA Wayland, start the new AppImage without the
+manual Qt workaround or OBS injection, launch a game with OpenGL, resize and
+switch layouts, stop/restart the game, then test Vulkan and XWayland.
+The Xvfb smoke test does not exercise the NVIDIA-specific path.
