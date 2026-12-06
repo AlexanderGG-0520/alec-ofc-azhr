@@ -282,6 +282,24 @@ bool Module::TransitionSprStatus(CecSprStatus expected, CecSprStatus next) {
     return true;
 }
 
+bool Module::ValidateSprReceiveMetadata(const std::span<const CecSprSlotMetadata> metadata) {
+    constexpr std::size_t MaxSprSlotSize = 0x20000;
+    constexpr std::size_t MaxSprSlots = 24;
+    constexpr std::size_t MinSprSlotSize = sizeof(CecSprSlotHeader) + sizeof(CecMessageHeader) + 0x20;
+    if (metadata.size() > MaxSprSlots) {
+        return false;
+    }
+    std::set<u32> title_ids;
+    for (const auto& slot : metadata) {
+        if (slot.title_id == 0 || slot.send_method > 2 ||
+            (slot.size != 0 && (slot.size < MinSprSlotSize || slot.size > MaxSprSlotSize)) ||
+            !title_ids.insert(slot.title_id).second) {
+            return false;
+        }
+    }
+    return true;
+}
+
 Module::CecSprStatus Module::GetSprStatus() const {
     return spr_status;
 }
@@ -834,27 +852,8 @@ bool Module::StoreReceivedMessage(const u32 program_id,
                          message.data() + message_header.header_size,
                          message_header.body_size);
 
-    FileSys::Mode message_mode;
-    message_mode.write_flag.Assign(1);
-    message_mode.create_flag.Assign(1);
-    auto message_result =
-        cecd_system_save_data_archive->OpenFile(inbox_message_path, message_mode);
-    if (message_result.Failed()) {
-        mbox_file->Close();
-        info_file->Close();
-        return false;
-    }
-
-    auto message_file = std::move(message_result).Unwrap();
-    message_file->SetSize(message.size());
-    const auto write_result =
-        message_file->Write(0, message.size(), true, false, message.data());
-    message_file->Close();
-    if (write_result.Failed()) {
-        mbox_file->Close();
-        info_file->Close();
-        return false;
-    }
+    const std::vector<u8> original_info_buffer = info_buffer;
+    const std::vector<u8> original_mbox_buffer = mbox_buffer;
 
     const std::size_t header_offset =
         sizeof(CecBoxInfoHeader) + static_cast<std::size_t>(info_header.message_num) *
@@ -867,28 +866,48 @@ bool Module::StoreReceivedMessage(const u32 program_id,
     info_header.box_info_size = static_cast<u32>(info_buffer.size());
     std::memcpy(info_buffer.data(), &info_header, sizeof(info_header));
 
-    info_file->SetSize(info_buffer.size());
-    const auto info_write_result =
-        info_file->Write(0, info_buffer.size(), true, false, info_buffer.data());
-    info_file->Close();
-    if (info_write_result.Failed()) {
-        mbox_file->Close();
-        return false;
-    }
-
     // Match the receive-side mailbox state used by real CECD clients such as NetPass.
     std::memcpy(&mbox_header.last_received, &received_timestamp, sizeof(received_timestamp));
     mbox_header.flag_unread = 1;
     mbox_header.flag_new = 1;
     std::memcpy(mbox_buffer.data(), &mbox_header, sizeof(mbox_header));
 
-    const auto mbox_write_result =
-        mbox_file->Write(0, mbox_buffer.size(), true, false, mbox_buffer.data());
     mbox_file->Close();
-    if (mbox_write_result.Failed()) {
+    info_file->Close();
+
+    const auto write_archive_file = [this](const FileSys::Path& path,
+                                           const std::vector<u8>& contents,
+                                           const bool create) {
+        FileSys::Mode mode;
+        mode.read_flag.Assign(1);
+        mode.write_flag.Assign(1);
+        mode.create_flag.Assign(create ? 1 : 0);
+        auto result = cecd_system_save_data_archive->OpenFile(path, mode);
+        if (result.Failed()) {
+            return false;
+        }
+        auto file = std::move(result).Unwrap();
+        if (!file->SetSize(contents.size())) {
+            file->Close();
+            return false;
+        }
+        const bool succeeded =
+            file->Write(0, contents.size(), true, false, contents.data()).Succeeded();
+        file->Close();
+        return succeeded;
+    };
+
+    const bool committed = CommitSprInboxUpdate(
+        [&] { return write_archive_file(inbox_message_path, message, true); },
+        [&] { return write_archive_file(inbox_info_path, info_buffer, false); },
+        [&] { return write_archive_file(mbox_info_path, mbox_buffer, false); },
+        [&] { return write_archive_file(inbox_info_path, original_info_buffer, false); },
+        [&] { return write_archive_file(mbox_info_path, original_mbox_buffer, false); },
+        [&] { return cecd_system_save_data_archive->DeleteFile(inbox_message_path) == ResultSuccess; });
+    if (!committed) {
         LOG_WARNING(Service_CECD,
-                    "Failed to update StreetPass mailbox metadata for program {:#010x}",
-                    program_id);
+                    "Rolled back failed StreetPass Inbox update for program {:#010x}", program_id);
+        return false;
     }
 
     cecinfo_event->Signal();
@@ -2078,21 +2097,114 @@ void Module::Interface::SprSetRecvSlotsMetadata(Kernel::HLERequestContext& ctx) 
     if (buffer_size != 0) {
         buffer.Read(reinterpret_cast<u8*>(metadata.data()), 0, buffer_size);
     }
-    std::set<u32> title_ids;
-    for (const auto& slot : metadata) {
-        if (slot.title_id == 0 || slot.send_method > 2 ||
-            (slot.size != 0 && (slot.size < sizeof(Module::CecSprSlotHeader) ||
-                                slot.size > MaxRoomStreetPassMessageSize)) ||
-            !title_ids.insert(slot.title_id).second) {
-            rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
-                           ErrorSummary::InvalidState, ErrorLevel::Usage));
-            return;
-        }
+    if (!Module::ValidateSprReceiveMetadata(metadata)) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Usage));
+        return;
     }
     cecd->spr_recv_slots = std::move(metadata);
     rb.Push(ResultSuccess);
     LOG_DEBUG(Service_CECD, "SPR receive metadata accepted {} slot(s), buffer_size={:#x}",
               slot_count, buffer_size);
+}
+
+bool Module::ParseSprReceivedSlot(const std::span<const u8> slot_data, const u32 title_id,
+                                 const CecSprSlotMetadata& metadata,
+                                 CecSprSlotHeader& slot_header,
+                                 std::vector<std::vector<u8>>& messages) {
+    constexpr std::size_t MaxSprSlotSize = 0x20000;
+    constexpr std::size_t MaxSprMessages = 24;
+    constexpr std::size_t HmacSize = 0x20;
+    messages.clear();
+    slot_header = {};
+
+    if (title_id == 0 || metadata.title_id != title_id || metadata.size != slot_data.size() ||
+        metadata.size < sizeof(CecSprSlotHeader) + sizeof(CecMessageHeader) + HmacSize ||
+        metadata.size > MaxSprSlotSize || metadata.send_method > 1 ||
+        slot_data.size() < sizeof(CecSprSlotHeader)) {
+        return false;
+    }
+
+    std::memcpy(&slot_header, slot_data.data(), sizeof(slot_header));
+    if (slot_header.magic != 0x6161 || slot_header.size != slot_data.size() ||
+        slot_header.title_id != title_id || slot_header.message_count == 0 ||
+        slot_header.message_count > MaxSprMessages) {
+        slot_header = {};
+        return false;
+    }
+
+    std::set<std::array<u8, 8>> message_ids;
+    std::size_t offset = sizeof(slot_header);
+    for (u32 i = 0; i < slot_header.message_count; ++i) {
+        if (slot_data.size() - offset < sizeof(CecMessageHeader)) {
+            messages.clear();
+            slot_header = {};
+            return false;
+        }
+
+        CecMessageHeader message_header{};
+        std::memcpy(&message_header, slot_data.data() + offset, sizeof(message_header));
+        const u64 expected_size = static_cast<u64>(message_header.header_size) +
+                                  message_header.body_size + HmacSize;
+        if (message_header.magic != 0x6060 || message_header.title_id != title_id ||
+            message_header.header_size < sizeof(message_header) ||
+            message_header.message_size != expected_size ||
+            message_header.message_size > MaxSprSlotSize ||
+            message_header.batch_id != slot_header.batch_id ||
+            message_header.message_size > slot_data.size() - offset ||
+            !message_ids.insert(message_header.message_id).second) {
+            messages.clear();
+            slot_header = {};
+            return false;
+        }
+
+        messages.emplace_back(slot_data.begin() + static_cast<std::ptrdiff_t>(offset),
+                              slot_data.begin() + static_cast<std::ptrdiff_t>(
+                                                      offset + message_header.message_size));
+        offset += message_header.message_size;
+    }
+    if (offset != slot_data.size()) {
+        messages.clear();
+        slot_header = {};
+        return false;
+    }
+    return true;
+}
+
+bool CommitSprInboxUpdate(const std::function<bool()>& write_message,
+                          const std::function<bool()>& write_box_info,
+                          const std::function<bool()>& write_mailbox,
+                          const std::function<bool()>& restore_box_info,
+                          const std::function<bool()>& restore_mailbox,
+                          const std::function<bool()>& delete_message) {
+    if (!write_message()) {
+        if (!delete_message()) {
+            LOG_ERROR(Service_CECD, "Failed to remove partially written Inbox message");
+        }
+        return false;
+    }
+    if (!write_box_info()) {
+        if (!restore_box_info()) {
+            LOG_ERROR(Service_CECD, "Failed to restore Inbox BoxInfo after a write error");
+        }
+        if (!delete_message()) {
+            LOG_ERROR(Service_CECD, "Failed to roll back Inbox message after BoxInfo write error");
+        }
+        return false;
+    }
+    if (!write_mailbox()) {
+        if (!restore_mailbox()) {
+            LOG_ERROR(Service_CECD, "Failed to restore CECD mailbox metadata after a write error");
+        }
+        if (!restore_box_info()) {
+            LOG_ERROR(Service_CECD, "Failed to roll back Inbox BoxInfo after mailbox write error");
+        }
+        if (!delete_message()) {
+            LOG_ERROR(Service_CECD, "Failed to roll back Inbox message after mailbox write error");
+        }
+        return false;
+    }
+    return true;
 }
 
 void Module::Interface::SprAddSlot(Kernel::HLERequestContext& ctx) {
@@ -2108,7 +2220,7 @@ void Module::Interface::SprAddSlot(Kernel::HLERequestContext& ctx) {
         return;
     }
     if (title_id == 0 || flags != 0xFF || buffer_size < sizeof(Module::CecSprSlotHeader) ||
-        buffer_size > 0x80000 || buffer.GetSize() < buffer_size) {
+        buffer_size > 0x20000 || buffer.GetSize() < buffer_size) {
         rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
                        ErrorSummary::InvalidState, ErrorLevel::Usage));
         return;
@@ -2118,7 +2230,7 @@ void Module::Interface::SprAddSlot(Kernel::HLERequestContext& ctx) {
         cecd->spr_recv_slots.begin(), cecd->spr_recv_slots.end(),
         [title_id](const auto& slot) { return slot.title_id == title_id; });
     if (metadata == cecd->spr_recv_slots.end() || metadata->size != buffer_size ||
-        metadata->size == 0 || metadata->send_method == 2) {
+        metadata->size == 0 || metadata->send_method > 1) {
         rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
                        ErrorSummary::InvalidState, ErrorLevel::Usage));
         return;
@@ -2127,47 +2239,8 @@ void Module::Interface::SprAddSlot(Kernel::HLERequestContext& ctx) {
     std::vector<u8> slot_data(buffer_size);
     buffer.Read(slot_data.data(), 0, buffer_size);
     Module::CecSprSlotHeader slot_header{};
-    std::memcpy(&slot_header, slot_data.data(), sizeof(slot_header));
-    if (slot_header.magic != 0x6161 || slot_header.size != buffer_size ||
-        slot_header.title_id != title_id || slot_header.message_count == 0 ||
-        slot_header.message_count > 24) {
-        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
-                       ErrorSummary::InvalidState, ErrorLevel::Usage));
-        return;
-    }
-
     std::vector<std::vector<u8>> messages;
-    messages.reserve(slot_header.message_count);
-    std::set<std::array<u8, 8>> message_ids;
-    std::size_t offset = sizeof(slot_header);
-    for (u32 i = 0; i < slot_header.message_count; ++i) {
-        if (offset + sizeof(Module::CecMessageHeader) > slot_data.size()) {
-            rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
-                           ErrorSummary::InvalidState, ErrorLevel::Usage));
-            return;
-        }
-        Module::CecMessageHeader message_header{};
-        std::memcpy(&message_header, slot_data.data() + offset, sizeof(message_header));
-        const u64 expected_size = static_cast<u64>(message_header.header_size) +
-                                  message_header.body_size + StreetPassHmacSize;
-        if (message_header.magic != 0x6060 || message_header.title_id != title_id ||
-            message_header.header_size < sizeof(message_header) ||
-            message_header.message_size != expected_size ||
-            message_header.message_size > MaxRoomStreetPassMessageSize ||
-            message_header.batch_id != slot_header.batch_id ||
-            offset + message_header.message_size > slot_data.size() ||
-            !message_ids.insert(message_header.message_id).second) {
-            rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
-                           ErrorSummary::InvalidState, ErrorLevel::Usage));
-            return;
-        }
-
-        const auto message_begin = slot_data.begin() + static_cast<std::ptrdiff_t>(offset);
-        messages.emplace_back(message_begin,
-                              message_begin + static_cast<std::ptrdiff_t>(message_header.message_size));
-        offset += message_header.message_size;
-    }
-    if (offset != slot_data.size()) {
+    if (!Module::ParseSprReceivedSlot(slot_data, title_id, *metadata, slot_header, messages)) {
         rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
                        ErrorSummary::InvalidState, ErrorLevel::Usage));
         return;

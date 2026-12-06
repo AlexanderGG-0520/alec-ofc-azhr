@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -35,9 +36,17 @@ struct WifiPacket;
 
 namespace Service::CECD {
 
+bool CommitSprInboxUpdate(const std::function<bool()>& write_message,
+                         const std::function<bool()>& write_box_info,
+                         const std::function<bool()>& write_mailbox,
+                         const std::function<bool()>& restore_box_info,
+                         const std::function<bool()>& restore_mailbox,
+                         const std::function<bool()>& delete_message);
+
 class Module final : public std::enable_shared_from_this<Module> {
 public:
     struct CecSprSlotMetadata;
+    struct CecSprSlotHeader;
     enum class CecSprStatus : u32;
     explicit Module(Core::System& system);
     ~Module();
@@ -49,6 +58,11 @@ public:
     bool TransitionSprStatus(CecSprStatus expected, CecSprStatus next);
     CecSprStatus GetSprStatus() const;
     void ResetSprStatus();
+    static bool ParseSprReceivedSlot(std::span<const u8> slot_data, u32 title_id,
+                                     const CecSprSlotMetadata& metadata,
+                                     CecSprSlotHeader& slot_header,
+                                     std::vector<std::vector<u8>>& messages);
+    static bool ValidateSprReceiveMetadata(std::span<const CecSprSlotMetadata> metadata);
 
     enum class CecCommand : u32 {
         None = 0,

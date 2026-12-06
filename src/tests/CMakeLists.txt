@@ -20,6 +20,7 @@ add_executable(tests
     core/file_sys/bundle_cia.cpp
     core/hle/service/am/bundle_cia_handler.cpp
     core/hle/service/nfc/raw_tag.cpp
+    core/hle/service/cecd_spr.cpp
     core/file_sys/ywb_save_date.cpp
     core/file_sys/plugin_3gx.cpp
     core/file_sys/level256_signature.cpp
