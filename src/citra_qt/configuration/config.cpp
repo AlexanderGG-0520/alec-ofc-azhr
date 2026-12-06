@@ -871,6 +871,14 @@ void QtConfig::ReadUIValues() {
         ReadBasicSetting(UISettings::values.show_filter_bar);
         ReadBasicSetting(UISettings::values.show_status_bar);
         ReadBasicSetting(UISettings::values.show_advanced_frametime_info);
+#if defined(__linux__) && !defined(ANDROID)
+        UISettings::values.qt_platform =
+            ReadSetting(QStringLiteral("qt_platform"), QString{}).toString();
+        UISettings::values.disable_qt_shader_disk_cache =
+            ReadSetting(QStringLiteral("disable_qt_shader_disk_cache"), false).toBool();
+        UISettings::values.disable_nvidia_wayland_gl_workaround =
+            ReadSetting(QStringLiteral("disable_nvidia_wayland_gl_workaround"), false).toBool();
+#endif
         ReadBasicSetting(UISettings::values.confirm_before_closing);
         ReadBasicSetting(UISettings::values.save_state_warning);
         ReadBasicSetting(UISettings::values.first_start);
@@ -1414,6 +1422,13 @@ void QtConfig::SaveUIValues() {
         WriteBasicSetting(UISettings::values.show_filter_bar);
         WriteBasicSetting(UISettings::values.show_status_bar);
         WriteBasicSetting(UISettings::values.show_advanced_frametime_info);
+#if defined(__linux__) && !defined(ANDROID)
+        WriteSetting(QStringLiteral("qt_platform"), UISettings::values.qt_platform, QString{});
+        WriteSetting(QStringLiteral("disable_qt_shader_disk_cache"),
+                     UISettings::values.disable_qt_shader_disk_cache, false);
+        WriteSetting(QStringLiteral("disable_nvidia_wayland_gl_workaround"),
+                     UISettings::values.disable_nvidia_wayland_gl_workaround, false);
+#endif
         WriteBasicSetting(UISettings::values.confirm_before_closing);
         WriteBasicSetting(UISettings::values.save_state_warning);
         WriteBasicSetting(UISettings::values.first_start);

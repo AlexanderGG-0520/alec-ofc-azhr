@@ -194,6 +194,11 @@ jobs:
         run: |
           ccache --set-config=max_size=1500M
           ccache --zero-stats
+      - name: Restore pinned AppImage Qt SDK
+        uses: actions/cache@v5
+        with:
+          path: .qt-sdk
+          key: yw-qt-sdk-linux-x64-6.12.1-v1
       - name: Build and test AppImage
         run: ./.ci/linux.sh
       - name: Normalize AppImage name
@@ -755,6 +760,19 @@ jobs:
           path: arch-package
       - name: Verify preserved Arch package
         run: python3 .github/scripts/verify-yw-arch-package.py arch-package "$VERSION" "$GITHUB_SHA"
+      - name: Install headless X11 runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool libxcb-cursor0 libgl1 libegl1 libopengl0
+      - name: Smoke test release AppImages
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          for variant in appimage appimage-wayland; do
+            xvfb-run -a bash .ci/appimage-smoke.sh "release-assets/azahar-${VERSION}-linux-${variant}.AppImage" || failed=1
+          done
+          exit "$failed"
       - name: Validate payload and compute checksums
         shell: bash
         run: |

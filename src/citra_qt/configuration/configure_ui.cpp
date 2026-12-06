@@ -11,6 +11,9 @@ ConfigureUi::ConfigureUi(QWidget* parent)
     : QWidget(parent), ui(std::make_unique<Ui::ConfigureUi>()) {
     ui->setupUi(this);
     InitializeLanguageComboBox();
+#if !defined(__linux__) || defined(ANDROID)
+    ui->linux_qt_groupBox->hide();
+#endif
 
     for (const auto& theme : UISettings::themes) {
         ui->theme_combobox->addItem(QString::fromUtf8(theme.first),
@@ -68,6 +71,14 @@ void ConfigureUi::SetConfiguration() {
         UISettings::values.game_list_single_line_mode.GetValue());
     ui->show_advanced_frametime_info->setChecked(
         UISettings::values.show_advanced_frametime_info.GetValue());
+#if defined(__linux__) && !defined(ANDROID)
+    const auto& platform = UISettings::values.qt_platform;
+    ui->qt_platform_combobox->setCurrentIndex(
+        platform == QStringLiteral("wayland") ? 1 : platform == QStringLiteral("xcb") ? 2 : 0);
+    ui->disable_qt_shader_disk_cache->setChecked(UISettings::values.disable_qt_shader_disk_cache);
+    ui->disable_nvidia_wayland_gl_workaround->setChecked(
+        UISettings::values.disable_nvidia_wayland_gl_workaround);
+#endif
 }
 
 void ConfigureUi::ApplyConfiguration() {
@@ -82,6 +93,15 @@ void ConfigureUi::ApplyConfiguration() {
     UISettings::values.game_list_hide_no_icon = ui->toggle_hide_no_icon->isChecked();
     UISettings::values.game_list_single_line_mode = ui->toggle_single_line_mode->isChecked();
     UISettings::values.show_advanced_frametime_info = ui->show_advanced_frametime_info->isChecked();
+#if defined(__linux__) && !defined(ANDROID)
+    const int platform = ui->qt_platform_combobox->currentIndex();
+    UISettings::values.qt_platform = platform == 1   ? QStringLiteral("wayland")
+                                     : platform == 2 ? QStringLiteral("xcb")
+                                                     : QString{};
+    UISettings::values.disable_qt_shader_disk_cache = ui->disable_qt_shader_disk_cache->isChecked();
+    UISettings::values.disable_nvidia_wayland_gl_workaround =
+        ui->disable_nvidia_wayland_gl_workaround->isChecked();
+#endif
 }
 
 void ConfigureUi::OnLanguageChanged(int index) {

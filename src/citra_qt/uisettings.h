@@ -68,6 +68,12 @@ public:
 };
 
 struct Values {
+#if defined(__linux__) && !defined(ANDROID)
+    QString qt_platform; // Empty = automatic; otherwise wayland or xcb.
+    bool disable_qt_shader_disk_cache = false;
+    bool disable_nvidia_wayland_gl_workaround = false;
+#endif
+
     QByteArray geometry;
     QByteArray state;
 

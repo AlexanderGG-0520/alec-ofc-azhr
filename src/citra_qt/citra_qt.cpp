@@ -14,6 +14,8 @@
 #include <unordered_map>
 #include <QEventLoop>
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QSettings>
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
 #include <QTemporaryDir>
@@ -1199,7 +1201,7 @@ void GMainWindow::ConnectMenuEvents() {
         catalog->addItem(tr("YWB2 catalog"), false);
         catalog->addItem(tr("YW3 catalog"), true);
         layout->addWidget(catalog);
-        const auto aura_label = [this, catalog](u16 value) {
+        const auto aura_label = [catalog](u16 value) {
             if (value == 0) {
                 return tr("Consumed / empty");
             }
@@ -5444,6 +5446,71 @@ static Qt::HighDpiScaleFactorRoundingPolicy GetHighDpiRoundingPolicy() {
 #endif
 }
 
+#if defined(__linux__) && !defined(ANDROID)
+// QPA and Qt's shader cache are initialized before the main window loads
+// QtConfig. Read only these global startup preferences from the same INI.
+static void ApplyLinuxQtStartupPreferences() {
+    const auto config_dir = FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir);
+    QSettings config(QString::fromStdString(config_dir + "/qt-config.ini"), QSettings::IniFormat);
+    config.beginGroup(QStringLiteral("UI"));
+    const auto read = [&config](const QString& key, const QVariant& fallback) {
+        return config.value(key + QStringLiteral("/default"), false).toBool()
+                   ? fallback
+                   : config.value(key, fallback);
+    };
+    const auto platform = read(QStringLiteral("qt_platform"), QString{}).toString();
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") &&
+        (platform == QStringLiteral("wayland") || platform == QStringLiteral("xcb"))) {
+        qputenv("QT_QPA_PLATFORM", platform.toLatin1());
+    }
+    if (!qEnvironmentVariableIsSet("QT_DISABLE_SHADER_DISK_CACHE") &&
+        read(QStringLiteral("disable_qt_shader_disk_cache"), false).toBool()) {
+        qputenv("QT_DISABLE_SHADER_DISK_CACHE", "1");
+    }
+    if (read(QStringLiteral("disable_nvidia_wayland_gl_workaround"), false).toBool() &&
+        !qEnvironmentVariableIsSet("AZAHAR_DISABLE_WAYLAND_GL_WORKAROUND")) {
+        qputenv("AZAHAR_DISABLE_WAYLAND_GL_WORKAROUND", "1");
+    }
+}
+#endif
+
+#if defined(__linux__) && defined(ENABLE_OPENGL)
+// Qt's Wayland EGL integration disables threaded OpenGL on NVIDIA desktops
+// due to a Qt Quick resize issue (QTBUG-95817). Our Qt Widgets renderer
+// already checks the actual shared contexts and offscreen surfaces.
+// Apply the Qt compatibility switch before QPA is initialized, only for
+// potential NVIDIA Wayland sessions. Do not change the selected QPA platform.
+static bool ConfigureNvidiaWaylandOpenGL(int argc, char* argv[]) {
+    if (qEnvironmentVariableIsSet("AZAHAR_DISABLE_WAYLAND_GL_WORKAROUND") ||
+        qEnvironmentVariableIsSet("QT_OPENGL_NO_SANITY_CHECK")) {
+        return false;
+    }
+
+    QByteArray platform = qgetenv("QT_QPA_PLATFORM");
+    for (int i = 1; i < argc; ++i) {
+        const QByteArray arg(argv[i]);
+        if ((arg == "-platform" || arg == "--platform") && i + 1 < argc) {
+            platform = argv[++i];
+        } else if (arg.startsWith("-platform=")) {
+            platform = arg.mid(10);
+        } else if (arg.startsWith("--platform=")) {
+            platform = arg.mid(11);
+        }
+    }
+    const bool wayland = platform.isEmpty()
+                             ? (qgetenv("XDG_SESSION_TYPE") == "wayland" ||
+                                !qgetenv("WAYLAND_DISPLAY").isEmpty())
+                             : platform.startsWith("wayland");
+    if (!wayland || !qEnvironmentVariableIsSet("XDG_CURRENT_DESKTOP") ||
+        (!QFileInfo::exists(QStringLiteral("/sys/module/nvidia")) &&
+         !QFileInfo::exists(QStringLiteral("/proc/driver/nvidia/version")))) {
+        return false;
+    }
+
+    return qputenv("QT_OPENGL_NO_SANITY_CHECK", "1");
+}
+#endif
+
 int LaunchQtFrontend(int argc, char* argv[]) {
 #ifdef __APPLE__
     // Ensure that the linker doesn't optimize qt_swizzle.mm out of existence.
@@ -5476,7 +5543,19 @@ int LaunchQtFrontend(int argc, char* argv[]) {
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
 #endif
 
+#if defined(__linux__) && !defined(ANDROID)
+    ApplyLinuxQtStartupPreferences();
+#endif
+#if defined(__linux__) && defined(ENABLE_OPENGL)
+    const bool nvidia_wayland_gl_workaround = ConfigureNvidiaWaylandOpenGL(argc, argv);
+#endif
     QApplication app(argc, argv);
+#if defined(__linux__) && defined(ENABLE_OPENGL)
+    if (nvidia_wayland_gl_workaround) {
+        qInfo("Azahar: enabled NVIDIA Wayland OpenGL compatibility (QPA: %s)",
+              qPrintable(QGuiApplication::platformName()));
+    }
+#endif
 
     // Required when using .qrc resources from within a static library.
     // See https://doc.qt.io/qt-5/resources.html#using-resources-in-a-library

@@ -83,7 +83,7 @@ jobs:
       CCACHE_SLOPPINESS: time_macros
       OS: linux
       TARGET: ${{ matrix.target }}
-      SHOULD_RUN: ${{ (matrix.target != 'appimage-wayland' || github.ref_type == 'tag') }}
+      SHOULD_RUN: ${{ (matrix.target != 'appimage-wayland' || github.ref_type == 'tag' || github.ref_name == 'fix/yw-appimage-qt612' || github.head_ref == 'fix/yw-appimage-qt612') }}
       CACHE_ENABLED: ${{ github.ref_type != 'tag' }}
     steps:
       - uses: actions/checkout@v6
@@ -98,6 +98,12 @@ jobs:
           key: ${{ github.job }}-${{ matrix.target }}-${{ github.sha }}
           restore-keys: |
             ${{ github.job }}-${{ matrix.target }}-
+      - name: Restore pinned AppImage Qt SDK
+        if: ${{ contains(matrix.target, 'appimage') && env.SHOULD_RUN == 'true' }}
+        uses: actions/cache@v5
+        with:
+          path: .qt-sdk
+          key: yw-qt-sdk-linux-x64-6.12.1-v1
       - name: Build
         if: ${{ env.SHOULD_RUN == 'true' }}
         run: ./.ci/linux.sh
@@ -131,6 +137,33 @@ jobs:
           subject-path: |
             artifacts/*.AppImage
           sbom-path: artifacts/linux-x86_64-${{ matrix.target }}.spdx.json
+
+  linux-appimage-smoke:
+    runs-on: ubuntu-latest
+    needs: linux-x86_64
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-x86_64-appimage
+          path: appimages
+      - uses: actions/download-artifact@v7
+        if: github.ref_type == 'tag' || github.ref_name == 'fix/yw-appimage-qt612' || github.head_ref == 'fix/yw-appimage-qt612'
+        with:
+          name: linux-x86_64-appimage-wayland
+          path: appimages
+      - name: Install headless X11 runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool libxcb-cursor0 libgl1 libegl1 libopengl0
+      - name: Smoke test packaged Qt startup
+        run: |
+          set -euo pipefail
+          failed=0
+          for image in appimages/*.AppImage; do
+            xvfb-run -a bash .ci/appimage-smoke.sh "$image" || failed=1
+          done
+          exit "$failed"
 
   linux-arm64:
     runs-on: ubuntu-24.04-arm
