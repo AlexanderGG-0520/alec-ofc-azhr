@@ -20,6 +20,13 @@ trap cleanup EXIT
 mkdir -p "$work/home" "$work/data" "$work/config" "$work/cache" "$work/runtime"
 chmod 700 "$work/runtime"
 cd "$work"
+# Test the contents of the final delivered artifact, not only the staging tree.
+if [[ "$(basename "$image")" == *wayland* ]]; then
+    "$image" --appimage-extract 'usr/plugins/platforms/libqwayland.so'
+    "$image" --appimage-extract 'usr/plugins/wayland-graphics-integration-client/libqt-plugin-wayland-egl.so'
+    test -s squashfs-root/usr/plugins/platforms/libqwayland.so
+    test -s squashfs-root/usr/plugins/wayland-graphics-integration-client/libqt-plugin-wayland-egl.so
+fi
 export HOME="$work/home"
 export XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config"
 export XDG_CACHE_HOME="$work/cache" XDG_RUNTIME_DIR="$work/runtime"
