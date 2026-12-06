@@ -4,12 +4,15 @@
 
 #pragma once
 
-#include <set>
-
 #include <array>
+#include <functional>
+#include <set>
+#include <utility>
+#include <vector>
 #include <memory>
 #include <mutex>
 #include <span>
+#include <boost/serialization/version.hpp>
 #include "core/core_timing.h"
 #include "common/bit_field.h"
 #include "common/common_funcs.h"
@@ -33,12 +36,34 @@ struct WifiPacket;
 
 namespace Service::CECD {
 
+bool CommitSprInboxUpdate(const std::function<bool()>& write_message,
+                         const std::function<bool()>& write_box_info,
+                         const std::function<bool()>& write_mailbox,
+                         const std::function<bool()>& restore_box_info,
+                         const std::function<bool()>& restore_mailbox,
+                         const std::function<bool()>& delete_message);
+bool CanAppendSprInboxMessage(u32 current_box_size, u32 message_size, u32 max_box_size);
+
 class Module final : public std::enable_shared_from_this<Module> {
 public:
+    struct CecSprSlotMetadata;
+    struct CecSprSlotHeader;
+    enum class CecSprStatus : u32;
     explicit Module(Core::System& system);
     ~Module();
 
     void BindRoomMember(const std::shared_ptr<Network::RoomMember>& member);
+
+    bool BuildSprSendSlotMetadata(std::vector<CecSprSlotMetadata>& metadata,
+                                  std::size_t max_slots) const;
+    bool TransitionSprStatus(CecSprStatus expected, CecSprStatus next);
+    CecSprStatus GetSprStatus() const;
+    void ResetSprStatus();
+    static bool ParseSprReceivedSlot(std::span<const u8> slot_data, u32 title_id,
+                                     const CecSprSlotMetadata& metadata,
+                                     CecSprSlotHeader& slot_header,
+                                     std::vector<std::vector<u8>>& messages);
+    static bool ValidateSprReceiveMetadata(std::span<const CecSprSlotMetadata> metadata);
 
     enum class CecCommand : u32 {
         None = 0,
@@ -223,11 +248,56 @@ public:
     };
     static_assert(sizeof(CecOBIndexHeader) == 0x08, "CecOBIndexHeader struct has incorrect size.");
 
+    // CECDS SPR slot metadata is transferred as three u32 words.
+    struct CecSprSlotMetadata {
+        u32 send_method{};
+        u32 title_id{};
+        u32 size{};
+
+        template <class Archive>
+        void serialize(Archive& ar, const unsigned int) {
+            ar& send_method;
+            ar& title_id;
+            ar& size;
+        }
+    };
+    static_assert(sizeof(CecSprSlotMetadata) == 0x0C);
+
+    // StreetPass slot header, followed by all messages in the slot.
+    struct CecSprSlotHeader {
+        u16_le magic;
+        u16_le padding;
+        u32_le size;
+        u32_le title_id;
+        u32_le batch_id;
+        u32_le message_count;
+    };
+    static_assert(sizeof(CecSprSlotHeader) == 0x14);
+
+    enum class CecSprStatus : u32 {
+        Start,
+        SendRecvInit,
+        SendReady,
+        Send,
+        ReceiveReady,
+        Receive,
+        ConnectionFinished,
+    };
+
     enum class CecdState : u32 {
         NdmStatusWorking = 0,
         NdmStatusIdle = 1,
         NdmStatusSuspending = 2,
         NdmStatusSuspended = 3,
+    };
+
+    // GetCecdState returns the abbreviated CECD state, not the NDM daemon status.
+    enum class CecStateAbbreviated : u32 {
+        Idle = 1,
+        Inactive = 2,
+        Scanning = 3,
+        WirelessReady = 4,
+        Other = 5,
     };
 
     union CecOpenMode {
@@ -494,6 +564,18 @@ public:
          */
         void Stop(Kernel::HLERequestContext& ctx);
 
+        void SprCreate(Kernel::HLERequestContext& ctx);
+        void SprInitialise(Kernel::HLERequestContext& ctx);
+        void SprGetSendSlotsMetadata(Kernel::HLERequestContext& ctx);
+        void SprGetSlot(Kernel::HLERequestContext& ctx);
+        void SprSetTitleSent(Kernel::HLERequestContext& ctx);
+        void SprFinaliseSend(Kernel::HLERequestContext& ctx);
+        void SprStartRecv(Kernel::HLERequestContext& ctx);
+        void SprSetRecvSlotsMetadata(Kernel::HLERequestContext& ctx);
+        void SprAddSlot(Kernel::HLERequestContext& ctx);
+        void SprFinaliseRecv(Kernel::HLERequestContext& ctx);
+        void SprDone(Kernel::HLERequestContext& ctx);
+
         /**
          * CECD::GetCecInfoBuffer service function
          *  Inputs:
@@ -649,8 +731,9 @@ private:
 
     void QueueStreetPassPacket(const Network::WifiPacket& packet);
     void ProcessPendingStreetPassPackets();
-    bool InjectStreetPassMessage(u32 program_id, const std::array<u8, 6>& sender_mac,
-                                 std::vector<u8> message);
+    bool StoreReceivedMessage(u32 program_id, const std::array<u8, 6>& sender_mac,
+                              std::vector<u8> message, bool from_room,
+                              bool duplicate_is_success);
     // Keep the Inbox index and unread flags consistent with the on-disk message files.
     // Recovers stale counts after the title consumes/deletes a StreetPass message.
     bool ReconcileInboxBoxInfo(u32 program_id);
@@ -673,6 +756,12 @@ private:
     std::shared_ptr<Kernel::Event> cecinfo_event;
     std::shared_ptr<Kernel::Event> cecinfosys_event;
     std::shared_ptr<Kernel::Event> change_state_event;
+    CecStateAbbreviated cec_state = CecStateAbbreviated::Idle;
+    CecSprStatus spr_status = CecSprStatus::ConnectionFinished;
+    std::vector<CecSprSlotMetadata> spr_recv_slots;
+    std::vector<std::pair<u32, bool>> spr_sent_titles;
+
+    bool ApplyCecStateCommand(CecCommand command);
 
     std::mutex streetpass_mutex;
     // Peers eligible in the last room-game-presence snapshot; rearm on game stop/leave.
@@ -700,5 +789,6 @@ void InstallInterfaces(Core::System& system);
 } // namespace Service::CECD
 
 SERVICE_CONSTRUCT(Service::CECD::Module)
+BOOST_CLASS_VERSION(Service::CECD::Module, 3)
 BOOST_CLASS_EXPORT_KEY(Service::CECD::Module)
 BOOST_CLASS_EXPORT_KEY(Service::CECD::Module::SessionData)

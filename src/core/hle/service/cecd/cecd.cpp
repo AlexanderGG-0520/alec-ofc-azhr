@@ -6,6 +6,8 @@
 #include <charconv>
 #include <chrono>
 #include <ctime>
+#include <limits>
+#include <optional>
 #include <boost/serialization/shared_ptr.hpp>
 #include <boost/serialization/unique_ptr.hpp>
 #include <cryptopp/base64.h>
@@ -30,6 +32,8 @@
 #include "core/hle/service/cecd/cecd_s.h"
 #include "core/hle/service/cecd/cecd_u.h"
 #include "core/hle/service/cfg/cfg.h"
+#include <boost/serialization/utility.hpp>
+#include <boost/serialization/vector.hpp>
 #include "network/network.h"
 #include "network/room_member.h"
 
@@ -40,12 +44,29 @@ SERIALIZE_EXPORT_IMPL(Service::CECD::Module::SessionData)
 namespace Service::CECD {
 
 template <class Archive>
-void Module::serialize(Archive& ar, const unsigned int) {
+void Module::serialize(Archive& ar, const unsigned int version) {
     DEBUG_SERIALIZATION_POINT;
     ar & cecd_system_save_data_archive;
     ar & cecinfo_event;
     ar & cecinfosys_event;
     ar & change_state_event;
+    if (version >= 1) {
+        ar & cec_state;
+    } else if constexpr (Archive::is_loading::value) {
+        cec_state = CecStateAbbreviated::Idle;
+    }
+    if (version >= 2) {
+        ar & spr_status;
+    } else if constexpr (Archive::is_loading::value) {
+        spr_status = CecSprStatus::ConnectionFinished;
+    }
+    if (version >= 3) {
+        ar& spr_recv_slots;
+        ar& spr_sent_titles;
+    } else if constexpr (Archive::is_loading::value) {
+        spr_recv_slots.clear();
+        spr_sent_titles.clear();
+    }
 }
 SERIALIZE_IMPL(Module)
 
@@ -56,6 +77,9 @@ using CecSystemInfoType = Module::CecSystemInfoType;
 constexpr std::size_t MaxRoomStreetPassMessageSize = 0x20000;
 constexpr std::size_t StreetPassRoomHeaderSize = sizeof(u32);
 constexpr std::size_t StreetPassHmacSize = 0x20;
+constexpr u32 MaxInboxMessageCount = 128;
+constexpr u64 MaxInboxBoxInfoSize =
+    sizeof(Module::CecBoxInfoHeader) + MaxInboxMessageCount * sizeof(Module::CecMessageHeader);
 
 struct RoomCecTimestamp {
     u32_le year;
@@ -249,6 +273,157 @@ void Module::BindRoomMember(const std::shared_ptr<Network::RoomMember>& member) 
     }
 }
 
+bool Module::TransitionSprStatus(CecSprStatus expected, CecSprStatus next) {
+    if (spr_status != expected) {
+        LOG_ERROR(Service_CECD, "SPR state transition rejected: current={} expected={} next={}",
+                  static_cast<u32>(spr_status), static_cast<u32>(expected),
+                  static_cast<u32>(next));
+        return false;
+    }
+    spr_status = next;
+    LOG_DEBUG(Service_CECD, "SPR state transition: {} -> {}", static_cast<u32>(expected),
+              static_cast<u32>(next));
+    return true;
+}
+
+bool Module::ValidateSprReceiveMetadata(const std::span<const CecSprSlotMetadata> metadata) {
+    constexpr std::size_t MaxSprSlotSize = 0x20000;
+    constexpr std::size_t MaxSprSlots = 24;
+    constexpr std::size_t MinSprSlotSize = sizeof(CecSprSlotHeader) + sizeof(CecMessageHeader) + 0x20;
+    if (metadata.size() > MaxSprSlots) {
+        return false;
+    }
+    std::set<u32> title_ids;
+    for (const auto& slot : metadata) {
+        if (slot.title_id == 0 || slot.send_method > 2 ||
+            (slot.size != 0 && (slot.size < MinSprSlotSize || slot.size > MaxSprSlotSize)) ||
+            !title_ids.insert(slot.title_id).second) {
+            return false;
+        }
+    }
+    return true;
+}
+
+Module::CecSprStatus Module::GetSprStatus() const {
+    return spr_status;
+}
+
+void Module::ResetSprStatus() {
+    spr_status = CecSprStatus::ConnectionFinished;
+    spr_recv_slots.clear();
+    spr_sent_titles.clear();
+}
+
+bool Module::BuildSprSendSlotMetadata(std::vector<CecSprSlotMetadata>& metadata,
+                                      std::size_t max_slots) const {
+    metadata.clear();
+    if (max_slots == 0) {
+        return true;
+    }
+
+    const FileSys::Path list_path(
+        GetCecDataPathTypeAsString(CecDataPathType::MboxList, 0).data());
+    FileSys::Mode read_mode;
+    read_mode.read_flag.Assign(1);
+    auto list_result = cecd_system_save_data_archive->OpenFile(list_path, read_mode);
+    if (list_result.Failed()) {
+        LOG_ERROR(Service_CECD, "Failed to read MBoxList for SPR metadata");
+        return false;
+    }
+
+    auto list_file = std::move(list_result).Unwrap();
+    if (list_file->GetSize() < sizeof(CecMBoxListHeader)) {
+        list_file->Close();
+        LOG_ERROR(Service_CECD, "Invalid MBoxList size for SPR metadata");
+        return false;
+    }
+    CecMBoxListHeader list{};
+    const bool list_read = list_file->Read(0, sizeof(list), reinterpret_cast<u8*>(&list)).Succeeded();
+    list_file->Close();
+    if (!list_read || list.magic != 0x6868 || list.num_boxes > list.box_names.size()) {
+        LOG_ERROR(Service_CECD, "Invalid MBoxList header for SPR metadata");
+        return false;
+    }
+
+    for (u32 box_index = 0; box_index < list.num_boxes && metadata.size() < max_slots;
+         ++box_index) {
+        const auto& box_name = list.box_names[box_index];
+        u32 title_id{};
+        const auto [end, error] = std::from_chars(
+            reinterpret_cast<const char*>(box_name.data()),
+            reinterpret_cast<const char*>(box_name.data() + 8), title_id, 16);
+        if (error != std::errc{} || end != reinterpret_cast<const char*>(box_name.data() + 8) ||
+            title_id == 0) {
+            LOG_WARNING(Service_CECD, "Skipping invalid MBoxList entry in SPR metadata");
+            continue;
+        }
+
+        const FileSys::Path outbox_info_path(
+            GetCecDataPathTypeAsString(CecDataPathType::OutboxInfo, title_id).data());
+        auto info_result = cecd_system_save_data_archive->OpenFile(outbox_info_path, read_mode);
+        if (info_result.Failed()) {
+            continue;
+        }
+        auto info_file = std::move(info_result).Unwrap();
+        const u32 info_size = static_cast<u32>(info_file->GetSize());
+        if (info_size < sizeof(CecBoxInfoHeader)) {
+            info_file->Close();
+            continue;
+        }
+        std::vector<u8> info_buffer(info_size);
+        const bool info_read = info_file->Read(0, info_size, info_buffer.data()).Succeeded();
+        info_file->Close();
+        if (!info_read) {
+            continue;
+        }
+
+        CecBoxInfoHeader info{};
+        std::memcpy(&info, info_buffer.data(), sizeof(info));
+        const std::size_t available_headers =
+            (info_buffer.size() - sizeof(CecBoxInfoHeader)) / sizeof(CecMessageHeader);
+        if (info.magic != 0x6262 || info.message_num > available_headers) {
+            LOG_WARNING(Service_CECD,
+                        "Skipping invalid OutBox metadata for program {:#010x}", title_id);
+            continue;
+        }
+        if (info.message_num == 0) {
+            continue;
+        }
+
+        u64 slot_size = 0x14;
+        u32 send_method = 0;
+        std::optional<u32> batch_id;
+        bool valid_slot = true;
+        for (u32 message_index = 0; message_index < info.message_num; ++message_index) {
+            CecMessageHeader message{};
+            std::memcpy(&message,
+                        info_buffer.data() + sizeof(CecBoxInfoHeader) +
+                            message_index * sizeof(CecMessageHeader),
+                        sizeof(message));
+            if (message.magic != 0x6060 || message.title_id != title_id ||
+                message.message_size < sizeof(CecMessageHeader) ||
+                message.message_size > MaxRoomStreetPassMessageSize ||
+                (message_index != 0 && message.send_method != send_method) ||
+                (batch_id && message.batch_id != *batch_id)) {
+                valid_slot = false;
+                break;
+            }
+            if (message_index == 0) {
+                send_method = message.send_method;
+                batch_id = message.batch_id;
+            }
+            slot_size += message.message_size;
+        }
+        if (!valid_slot || slot_size > MaxRoomStreetPassMessageSize) {
+            LOG_WARNING(Service_CECD,
+                        "Skipping invalid SPR OutBox slot for program {:#010x}", title_id);
+            continue;
+        }
+        metadata.push_back({send_method, title_id, static_cast<u32>(slot_size)});
+    }
+    return true;
+}
+
 void Module::QueueStreetPassPacket(const Network::WifiPacket& packet) {
     if (packet.data.size() < StreetPassRoomHeaderSize + sizeof(CecMessageHeader) ||
         packet.data.size() > StreetPassRoomHeaderSize + MaxRoomStreetPassMessageSize) {
@@ -307,8 +482,8 @@ void Module::ProcessPendingStreetPassPackets() {
                                "thread", pending.size());
     }
     for (auto& packet : pending) {
-        if (!InjectStreetPassMessage(packet.program_id, packet.sender_mac,
-                                     std::move(packet.message))) {
+        if (!StoreReceivedMessage(packet.program_id, packet.sender_mac,
+                                  std::move(packet.message), true, false)) {
             LOG_DEBUG(Service_CECD,
                       "StreetPass room message for program {:#010x} was not installed "
                       "(possibly duplicate or invalid)", packet.program_id);
@@ -397,7 +572,7 @@ bool Module::ReconcileInboxBoxInfo(const u32 program_id) {
         return false;
     }
     auto info_file = std::move(info_result).Unwrap();
-    const u32 old_file_size = static_cast<u32>(info_file->GetSize());
+    const u64 old_file_size = info_file->GetSize();
     CecBoxInfoHeader box{};
     if (old_file_size < sizeof(box) ||
         info_file->Read(0, sizeof(box), reinterpret_cast<u8*>(&box)).Failed() ||
@@ -413,10 +588,9 @@ bool Module::ReconcileInboxBoxInfo(const u32 program_id) {
         info_file->Close();
         return false;
     }
-    constexpr u32 max_directory_entries = 128;
     auto dir = std::move(dir_result).Unwrap();
-    std::vector<FileSys::Entry> entries(max_directory_entries);
-    const u32 entry_count = dir->Read(max_directory_entries, entries.data());
+    std::vector<FileSys::Entry> entries(MaxInboxMessageCount);
+    const u32 entry_count = dir->Read(MaxInboxMessageCount, entries.data());
     dir->Close();
 
     std::vector<std::pair<std::string, CecMessageHeader>> headers;
@@ -439,11 +613,12 @@ bool Module::ReconcileInboxBoxInfo(const u32 program_id) {
             continue;
         }
         auto file = std::move(result).Unwrap();
-        const u32 size = static_cast<u32>(file->GetSize());
-        if (size < sizeof(CecMessageHeader) || size > MaxRoomStreetPassMessageSize) {
+        const u64 size64 = file->GetSize();
+        if (size64 < sizeof(CecMessageHeader) || size64 > MaxRoomStreetPassMessageSize) {
             file->Close();
             continue;
         }
+        const u32 size = static_cast<u32>(size64);
         CecMessageHeader header{};
         const auto read_result =
             file->Read(0, sizeof(header), reinterpret_cast<u8*>(&header));
@@ -512,9 +687,17 @@ bool Module::ReconcileInboxBoxInfo(const u32 program_id) {
     return true;
 }
 
-bool Module::InjectStreetPassMessage(const u32 program_id,
-                                     const std::array<u8, 6>& sender_mac,
-                                     std::vector<u8> message) {
+bool CanAppendSprInboxMessage(const u32 current_box_size, const u32 message_size,
+                              const u32 max_box_size) {
+    const u64 new_box_size = static_cast<u64>(current_box_size) + message_size;
+    return new_box_size <= std::numeric_limits<u32>::max() &&
+           (max_box_size == 0 || new_box_size <= max_box_size);
+}
+
+bool Module::StoreReceivedMessage(const u32 program_id,
+                                  const std::array<u8, 6>& sender_mac,
+                                  std::vector<u8> message, const bool from_room,
+                                  const bool duplicate_is_success) {
     if (message.size() < sizeof(CecMessageHeader) ||
         message.size() > MaxRoomStreetPassMessageSize) {
         LOG_WARNING(Service_CECD,
@@ -564,11 +747,12 @@ bool Module::InjectStreetPassMessage(const u32 program_id,
     }
 
     auto info_file = std::move(info_result).Unwrap();
-    const u32 info_size = static_cast<u32>(info_file->GetSize());
-    if (info_size < sizeof(CecBoxInfoHeader)) {
+    const u64 info_size64 = info_file->GetSize();
+    if (info_size64 < sizeof(CecBoxInfoHeader) || info_size64 > MaxInboxBoxInfoSize) {
         info_file->Close();
         return false;
     }
+    const u32 info_size = static_cast<u32>(info_size64);
 
     std::vector<u8> info_buffer(info_size);
     if (info_file->Read(0, info_size, info_buffer.data()).Failed()) {
@@ -587,7 +771,8 @@ bool Module::InjectStreetPassMessage(const u32 program_id,
     std::memcpy(original_message_id.data(), message_header.message_id.data(),
                 original_message_id.size());
     const std::array<u8, 8> message_id =
-        MakeRoomStreetPassMessageId(original_message_id, sender_mac, message);
+        from_room ? MakeRoomStreetPassMessageId(original_message_id, sender_mac, message)
+                  : original_message_id;
     std::memcpy(message_header.message_id.data(), message_id.data(), message_id.size());
 
     const FileSys::Path inbox_message_path(
@@ -600,13 +785,19 @@ bool Module::InjectStreetPassMessage(const u32 program_id,
         auto existing_file = std::move(existing_result).Unwrap();
         existing_file->Close();
         info_file->Close();
-        LOG_INFO(Service_CECD,
-                 "Skipping duplicate StreetPass room message for program {:#010x}", program_id);
-        return false;
+        LOG_INFO(Service_CECD, "Skipping duplicate received message for program {:#010x}",
+                 program_id);
+        return duplicate_is_success;
     }
 
     const u32 existing_count =
         static_cast<u32>((info_buffer.size() - sizeof(CecBoxInfoHeader)) / sizeof(CecMessageHeader));
+    if (existing_count >= MaxInboxMessageCount) {
+        LOG_WARNING(Service_CECD, "StreetPass inbox reached its supported index limit for {}",
+                    program_id);
+        info_file->Close();
+        return false;
+    }
     info_header.message_num = existing_count;
 
     const u32 stored_message_size = static_cast<u32>(message_header.message_size);
@@ -614,8 +805,8 @@ bool Module::InjectStreetPassMessage(const u32 program_id,
          info_header.message_num >= info_header.max_message_num) ||
         (info_header.max_message_size != 0 &&
          stored_message_size > info_header.max_message_size) ||
-        (info_header.max_box_size != 0 &&
-         static_cast<u64>(info_header.box_size) + stored_message_size > info_header.max_box_size)) {
+        !CanAppendSprInboxMessage(info_header.box_size, stored_message_size,
+                                  info_header.max_box_size)) {
         LOG_WARNING(Service_CECD,
                     "StreetPass inbox is full for program {:#010x}; dropping message", program_id);
         info_file->Close();
@@ -633,12 +824,13 @@ bool Module::InjectStreetPassMessage(const u32 program_id,
     }
 
     auto mbox_file = std::move(mbox_result).Unwrap();
-    const u32 mbox_size = static_cast<u32>(mbox_file->GetSize());
-    if (mbox_size < sizeof(CecMBoxInfoHeader)) {
+    const u64 mbox_size64 = mbox_file->GetSize();
+    if (mbox_size64 < sizeof(CecMBoxInfoHeader) || mbox_size64 > 0x10000) {
         mbox_file->Close();
         info_file->Close();
         return false;
     }
+    const u32 mbox_size = static_cast<u32>(mbox_size64);
 
     std::vector<u8> mbox_buffer(mbox_size);
     if (mbox_file->Read(0, mbox_size, mbox_buffer.data()).Failed()) {
@@ -679,27 +871,8 @@ bool Module::InjectStreetPassMessage(const u32 program_id,
                          message.data() + message_header.header_size,
                          message_header.body_size);
 
-    FileSys::Mode message_mode;
-    message_mode.write_flag.Assign(1);
-    message_mode.create_flag.Assign(1);
-    auto message_result =
-        cecd_system_save_data_archive->OpenFile(inbox_message_path, message_mode);
-    if (message_result.Failed()) {
-        mbox_file->Close();
-        info_file->Close();
-        return false;
-    }
-
-    auto message_file = std::move(message_result).Unwrap();
-    message_file->SetSize(message.size());
-    const auto write_result =
-        message_file->Write(0, message.size(), true, false, message.data());
-    message_file->Close();
-    if (write_result.Failed()) {
-        mbox_file->Close();
-        info_file->Close();
-        return false;
-    }
+    const std::vector<u8> original_info_buffer = info_buffer;
+    const std::vector<u8> original_mbox_buffer = mbox_buffer;
 
     const std::size_t header_offset =
         sizeof(CecBoxInfoHeader) + static_cast<std::size_t>(info_header.message_num) *
@@ -712,28 +885,48 @@ bool Module::InjectStreetPassMessage(const u32 program_id,
     info_header.box_info_size = static_cast<u32>(info_buffer.size());
     std::memcpy(info_buffer.data(), &info_header, sizeof(info_header));
 
-    info_file->SetSize(info_buffer.size());
-    const auto info_write_result =
-        info_file->Write(0, info_buffer.size(), true, false, info_buffer.data());
-    info_file->Close();
-    if (info_write_result.Failed()) {
-        mbox_file->Close();
-        return false;
-    }
-
     // Match the receive-side mailbox state used by real CECD clients such as NetPass.
     std::memcpy(&mbox_header.last_received, &received_timestamp, sizeof(received_timestamp));
     mbox_header.flag_unread = 1;
     mbox_header.flag_new = 1;
     std::memcpy(mbox_buffer.data(), &mbox_header, sizeof(mbox_header));
 
-    const auto mbox_write_result =
-        mbox_file->Write(0, mbox_buffer.size(), true, false, mbox_buffer.data());
     mbox_file->Close();
-    if (mbox_write_result.Failed()) {
+    info_file->Close();
+
+    const auto write_archive_file = [this](const FileSys::Path& path,
+                                           const std::vector<u8>& contents,
+                                           const bool create) {
+        FileSys::Mode mode;
+        mode.read_flag.Assign(1);
+        mode.write_flag.Assign(1);
+        mode.create_flag.Assign(create ? 1 : 0);
+        auto result = cecd_system_save_data_archive->OpenFile(path, mode);
+        if (result.Failed()) {
+            return false;
+        }
+        auto file = std::move(result).Unwrap();
+        if (!file->SetSize(contents.size())) {
+            file->Close();
+            return false;
+        }
+        const bool succeeded =
+            file->Write(0, contents.size(), true, false, contents.data()).Succeeded();
+        file->Close();
+        return succeeded;
+    };
+
+    const bool committed = CommitSprInboxUpdate(
+        [&] { return write_archive_file(inbox_message_path, message, true); },
+        [&] { return write_archive_file(inbox_info_path, info_buffer, false); },
+        [&] { return write_archive_file(mbox_info_path, mbox_buffer, false); },
+        [&] { return write_archive_file(inbox_info_path, original_info_buffer, false); },
+        [&] { return write_archive_file(mbox_info_path, original_mbox_buffer, false); },
+        [&] { return cecd_system_save_data_archive->DeleteFile(inbox_message_path) == ResultSuccess; });
+    if (!committed) {
         LOG_WARNING(Service_CECD,
-                    "Failed to update StreetPass mailbox metadata for program {:#010x}",
-                    program_id);
+                    "Rolled back failed StreetPass Inbox update for program {:#010x}", program_id);
+        return false;
     }
 
     cecinfo_event->Signal();
@@ -1612,6 +1805,512 @@ void Module::Interface::ReadData(Kernel::HLERequestContext& ctx) {
               dest_buffer_size, info_type, param_buffer_size);
 }
 
+namespace {
+
+// Minimal synchronous HLE approximation. No physical wireless scan is modeled here.
+// Keep unsupported commands on their existing compatibility path.
+constexpr bool GetCecCommandTarget(Module::CecCommand command,
+                                   Module::CecStateAbbreviated& target) {
+    using Command = Module::CecCommand;
+    using State = Module::CecStateAbbreviated;
+    switch (command) {
+    case Command::Start:
+    case Command::ResetStart:
+    case Command::NdmResume:
+    case Command::DaemonStart:
+    case Command::StopWait:
+    case Command::Stop:
+    case Command::StopForce:
+    case Command::StopForceWait:
+        target = State::Idle;
+        return true;
+    case Command::OverBoss:
+    case Command::OverBossForce:
+    case Command::OverBossForceWait:
+        target = State::Inactive;
+        return true;
+    default:
+        return false;
+    }
+}
+
+constexpr bool CheckCecCommandTargets() {
+    using Command = Module::CecCommand;
+    using State = Module::CecStateAbbreviated;
+    auto state = State::Idle;
+    return GetCecCommandTarget(Command::OverBoss, state) && state == State::Inactive &&
+           GetCecCommandTarget(Command::Stop, state) && state == State::Idle &&
+           GetCecCommandTarget(Command::OverBossForceWait, state) && state == State::Inactive &&
+           !GetCecCommandTarget(Command::Rescan, state) && state == State::Inactive &&
+           GetCecCommandTarget(Command::Start, state) && state == State::Idle;
+}
+static_assert(CheckCecCommandTargets());
+
+constexpr Result ResultInvalidSprState(
+    ErrorDescription::InvalidCombination, ErrorModule::CEC, ErrorSummary::InvalidState,
+    ErrorLevel::Usage);
+
+} // namespace
+
+bool Module::ApplyCecStateCommand(CecCommand command) {
+    auto target = cec_state;
+    if (!GetCecCommandTarget(command, target)) {
+        return false;
+    }
+    const auto previous = cec_state;
+    cec_state = target;
+    // Complete synchronously, including idempotent requests: callers may already
+    // be waiting for the command to finish even when the abbreviated state is unchanged.
+    change_state_event->Signal();
+    LOG_DEBUG(Service_CECD, "CECD state command={} previous={} current={}",
+              GetCecCommandAsString(command), static_cast<u32>(previous),
+              static_cast<u32>(cec_state));
+    return true;
+}
+
+void Module::Interface::SprCreate(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+    cecd->ResetSprStatus();
+    const bool transitioned = cecd->TransitionSprStatus(Module::CecSprStatus::ConnectionFinished,
+                                                        Module::CecSprStatus::SendRecvInit);
+    rb.Push(transitioned ? ResultSuccess : ResultInvalidSprState);
+    LOG_DEBUG(Service_CECD, "SPR exchange created");
+}
+
+void Module::Interface::SprInitialise(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+    const bool transitioned = cecd->TransitionSprStatus(Module::CecSprStatus::SendRecvInit,
+                                                        Module::CecSprStatus::SendReady);
+    rb.Push(transitioned ? ResultSuccess : ResultInvalidSprState);
+}
+
+void Module::Interface::SprGetSendSlotsMetadata(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    const u32 buffer_size = rp.Pop<u32>();
+    auto& buffer = rp.PopMappedBuffer();
+    IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
+
+    if (cecd->GetSprStatus() != Module::CecSprStatus::SendReady) {
+        rb.Push(ResultInvalidSprState);
+        rb.Push<u32>(0);
+        return;
+    }
+    if (buffer_size > buffer.GetSize()) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Usage));
+        rb.Push<u32>(0);
+        return;
+    }
+    const std::size_t max_slots = buffer_size / sizeof(Module::CecSprSlotMetadata);
+    std::vector<Module::CecSprSlotMetadata> metadata;
+    if (!cecd->BuildSprSendSlotMetadata(metadata, max_slots)) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Permanent));
+        rb.Push<u32>(0);
+        return;
+    }
+    if (!metadata.empty()) {
+        buffer.Write(reinterpret_cast<const u8*>(metadata.data()), 0,
+                     static_cast<u32>(metadata.size() * sizeof(metadata.front())));
+    }
+    rb.Push(ResultSuccess);
+    rb.Push(static_cast<u32>(metadata.size()));
+    LOG_DEBUG(Service_CECD, "SPR send metadata returned {} slot(s), buffer_size={:#x}",
+              metadata.size(), buffer_size);
+}
+
+void Module::Interface::SprGetSlot(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    const u32 title_id = rp.Pop<u32>();
+    const u32 buffer_size = rp.Pop<u32>();
+    auto& buffer = rp.PopMappedBuffer();
+    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+
+    if (cecd->GetSprStatus() != Module::CecSprStatus::SendReady) {
+        rb.Push(ResultInvalidSprState);
+        return;
+    }
+    if (title_id == 0 || buffer_size < sizeof(Module::CecSprSlotHeader) ||
+        buffer_size > MaxRoomStreetPassMessageSize || buffer_size > buffer.GetSize()) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Usage));
+        return;
+    }
+
+    const FileSys::Path info_path(
+        cecd->GetCecDataPathTypeAsString(Module::CecDataPathType::OutboxInfo, title_id).data());
+    FileSys::Mode read_mode;
+    read_mode.read_flag.Assign(1);
+    auto info_result = cecd->cecd_system_save_data_archive->OpenFile(info_path, read_mode);
+    if (info_result.Failed()) {
+        rb.Push(Result(ErrorDescription::NotFound, ErrorModule::CEC, ErrorSummary::NotFound,
+                       ErrorLevel::Permanent));
+        return;
+    }
+
+    auto info_file = std::move(info_result).Unwrap();
+    const u32 info_size = static_cast<u32>(info_file->GetSize());
+    if (info_size < sizeof(Module::CecBoxInfoHeader)) {
+        info_file->Close();
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Permanent));
+        return;
+    }
+    std::vector<u8> info_data(info_size);
+    const bool info_read = info_file->Read(0, info_size, info_data.data()).Succeeded();
+    info_file->Close();
+    if (!info_read) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Permanent));
+        return;
+    }
+
+    Module::CecBoxInfoHeader box_info{};
+    std::memcpy(&box_info, info_data.data(), sizeof(box_info));
+    const std::size_t available_messages =
+        (info_data.size() - sizeof(box_info)) / sizeof(Module::CecMessageHeader);
+    if (box_info.magic != 0x6262 || box_info.message_num > available_messages) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Permanent));
+        return;
+    }
+
+    std::vector<u8> slot(buffer_size);
+    std::size_t slot_offset = sizeof(Module::CecSprSlotHeader);
+    std::optional<u32> send_method;
+    std::optional<u32> batch_id;
+    for (u32 i = 0; i < box_info.message_num; ++i) {
+        Module::CecMessageHeader indexed_message{};
+        std::memcpy(&indexed_message,
+                    info_data.data() + sizeof(box_info) + i * sizeof(indexed_message),
+                    sizeof(indexed_message));
+        const u32 message_size = indexed_message.message_size;
+        if (indexed_message.magic != 0x6060 || indexed_message.title_id != title_id ||
+            message_size < sizeof(indexed_message) || message_size > MaxRoomStreetPassMessageSize ||
+            slot_offset + message_size > slot.size() ||
+            (send_method && indexed_message.send_method != *send_method) ||
+            (batch_id && indexed_message.batch_id != *batch_id)) {
+            rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                           ErrorSummary::InvalidState, ErrorLevel::Permanent));
+            return;
+        }
+        if (!send_method) {
+            send_method = indexed_message.send_method;
+            batch_id = indexed_message.batch_id;
+        }
+
+        const FileSys::Path message_path(cecd->GetCecDataPathTypeAsString(
+            Module::CecDataPathType::OutboxMsg, title_id,
+            std::span<const u8>(indexed_message.message_id)));
+        auto message_result = cecd->cecd_system_save_data_archive->OpenFile(message_path, read_mode);
+        if (message_result.Failed()) {
+            rb.Push(Result(ErrorDescription::NotFound, ErrorModule::CEC, ErrorSummary::NotFound,
+                           ErrorLevel::Permanent));
+            return;
+        }
+        auto message_file = std::move(message_result).Unwrap();
+        const u32 stored_size = static_cast<u32>(message_file->GetSize());
+        const bool valid_size = stored_size == message_size;
+        std::vector<u8> message_data(message_size);
+        const bool message_read = valid_size &&
+                                  message_file->Read(0, message_size, message_data.data())
+                                      .Succeeded();
+        message_file->Close();
+        if (!message_read) {
+            rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                           ErrorSummary::InvalidState, ErrorLevel::Permanent));
+            return;
+        }
+        std::memcpy(slot.data() + slot_offset, message_data.data(), message_size);
+        Module::CecMessageHeader stored_header{};
+        std::memcpy(&stored_header, slot.data() + slot_offset, sizeof(stored_header));
+        if (stored_header.magic != indexed_message.magic ||
+            stored_header.message_size != indexed_message.message_size ||
+            stored_header.message_id != indexed_message.message_id) {
+            rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                           ErrorSummary::InvalidState, ErrorLevel::Permanent));
+            return;
+        }
+        slot_offset += message_size;
+    }
+
+    if (slot_offset != slot.size()) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Permanent));
+        return;
+    }
+
+    Module::CecSprSlotHeader slot_header{};
+    slot_header.magic = 0x6161;
+    slot_header.size = buffer_size;
+    slot_header.title_id = title_id;
+    slot_header.batch_id = batch_id.value_or(0);
+    slot_header.message_count = box_info.message_num;
+    std::memcpy(slot.data(), &slot_header, sizeof(slot_header));
+    buffer.Write(slot.data(), 0, buffer_size);
+    rb.Push(ResultSuccess);
+    LOG_DEBUG(Service_CECD, "SPR slot read for title {:#010x}: {} message(s), {} bytes",
+              title_id, box_info.message_num, buffer_size);
+}
+
+void Module::Interface::SprSetTitleSent(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    const u32 title_id = rp.Pop<u32>();
+    const bool sent = rp.Pop<bool>();
+    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+    const auto status = cecd->GetSprStatus();
+    if (title_id == 0 || (status != Module::CecSprStatus::SendReady &&
+                          status != Module::CecSprStatus::Send &&
+                          status != Module::CecSprStatus::ReceiveReady)) {
+        rb.Push(ResultInvalidSprState);
+        return;
+    }
+
+    const auto existing = std::find_if(
+        cecd->spr_sent_titles.begin(), cecd->spr_sent_titles.end(),
+        [title_id](const auto& entry) { return entry.first == title_id; });
+    if (existing == cecd->spr_sent_titles.end()) {
+        cecd->spr_sent_titles.emplace_back(title_id, sent);
+    } else {
+        existing->second = sent;
+    }
+    rb.Push(ResultSuccess);
+    LOG_DEBUG(Service_CECD, "SPR send status for title {:#010x}: {}", title_id,
+              sent ? "sent" : "not sent");
+}
+
+void Module::Interface::SprFinaliseSend(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+    const bool transitioned = cecd->TransitionSprStatus(Module::CecSprStatus::SendReady,
+                                                        Module::CecSprStatus::Send);
+    rb.Push(transitioned ? ResultSuccess : ResultInvalidSprState);
+    if (transitioned) {
+        LOG_DEBUG(Service_CECD, "SPR send finalised for {} title(s)",
+                  cecd->spr_sent_titles.size());
+    }
+}
+
+void Module::Interface::SprStartRecv(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+    const bool transitioned = cecd->TransitionSprStatus(Module::CecSprStatus::Send,
+                                                        Module::CecSprStatus::ReceiveReady);
+    rb.Push(transitioned ? ResultSuccess : ResultInvalidSprState);
+}
+
+void Module::Interface::SprSetRecvSlotsMetadata(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    const u32 buffer_size = rp.Pop<u32>();
+    auto& buffer = rp.PopMappedBuffer();
+    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+    if (cecd->GetSprStatus() != Module::CecSprStatus::ReceiveReady) {
+        rb.Push(ResultInvalidSprState);
+        return;
+    }
+    if (buffer_size > buffer.GetSize() ||
+        buffer_size % sizeof(Module::CecSprSlotMetadata) != 0 ||
+        buffer_size / sizeof(Module::CecSprSlotMetadata) > 24) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Usage));
+        return;
+    }
+
+    const std::size_t slot_count = buffer_size / sizeof(Module::CecSprSlotMetadata);
+    std::vector<Module::CecSprSlotMetadata> metadata(slot_count);
+    if (buffer_size != 0) {
+        buffer.Read(reinterpret_cast<u8*>(metadata.data()), 0, buffer_size);
+    }
+    if (!Module::ValidateSprReceiveMetadata(metadata)) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Usage));
+        return;
+    }
+    cecd->spr_recv_slots = std::move(metadata);
+    rb.Push(ResultSuccess);
+    LOG_DEBUG(Service_CECD, "SPR receive metadata accepted {} slot(s), buffer_size={:#x}",
+              slot_count, buffer_size);
+}
+
+bool Module::ParseSprReceivedSlot(const std::span<const u8> slot_data, const u32 title_id,
+                                 const CecSprSlotMetadata& metadata,
+                                 CecSprSlotHeader& slot_header,
+                                 std::vector<std::vector<u8>>& messages) {
+    constexpr std::size_t MaxSprSlotSize = 0x20000;
+    constexpr std::size_t MaxSprMessages = 24;
+    constexpr std::size_t HmacSize = 0x20;
+    messages.clear();
+    slot_header = {};
+
+    if (title_id == 0 || metadata.title_id != title_id || metadata.size != slot_data.size() ||
+        metadata.size < sizeof(CecSprSlotHeader) + sizeof(CecMessageHeader) + HmacSize ||
+        metadata.size > MaxSprSlotSize || metadata.send_method > 1 ||
+        slot_data.size() < sizeof(CecSprSlotHeader)) {
+        return false;
+    }
+
+    std::memcpy(&slot_header, slot_data.data(), sizeof(slot_header));
+    if (slot_header.magic != 0x6161 || slot_header.size != slot_data.size() ||
+        slot_header.title_id != title_id || slot_header.message_count == 0 ||
+        slot_header.message_count > MaxSprMessages) {
+        slot_header = {};
+        return false;
+    }
+
+    std::set<std::array<u8, 8>> message_ids;
+    std::size_t offset = sizeof(slot_header);
+    for (u32 i = 0; i < slot_header.message_count; ++i) {
+        if (slot_data.size() - offset < sizeof(CecMessageHeader)) {
+            messages.clear();
+            slot_header = {};
+            return false;
+        }
+
+        CecMessageHeader message_header{};
+        std::memcpy(&message_header, slot_data.data() + offset, sizeof(message_header));
+        const u64 expected_size = static_cast<u64>(message_header.header_size) +
+                                  message_header.body_size + HmacSize;
+        if (message_header.magic != 0x6060 || message_header.title_id != title_id ||
+            message_header.header_size < sizeof(message_header) ||
+            message_header.message_size != expected_size ||
+            message_header.message_size > MaxSprSlotSize ||
+            message_header.send_method != metadata.send_method ||
+            message_header.batch_id != slot_header.batch_id ||
+            message_header.message_size > slot_data.size() - offset ||
+            !message_ids.insert(message_header.message_id).second) {
+            messages.clear();
+            slot_header = {};
+            return false;
+        }
+
+        messages.emplace_back(slot_data.begin() + static_cast<std::ptrdiff_t>(offset),
+                              slot_data.begin() + static_cast<std::ptrdiff_t>(
+                                                      offset + message_header.message_size));
+        offset += message_header.message_size;
+    }
+    if (offset != slot_data.size()) {
+        messages.clear();
+        slot_header = {};
+        return false;
+    }
+    return true;
+}
+
+bool CommitSprInboxUpdate(const std::function<bool()>& write_message,
+                          const std::function<bool()>& write_box_info,
+                          const std::function<bool()>& write_mailbox,
+                          const std::function<bool()>& restore_box_info,
+                          const std::function<bool()>& restore_mailbox,
+                          const std::function<bool()>& delete_message) {
+    if (!write_message()) {
+        if (!delete_message()) {
+            LOG_ERROR(Service_CECD, "Failed to remove partially written Inbox message");
+        }
+        return false;
+    }
+    if (!write_box_info()) {
+        if (!restore_box_info()) {
+            LOG_ERROR(Service_CECD, "Failed to restore Inbox BoxInfo after a write error");
+        }
+        if (!delete_message()) {
+            LOG_ERROR(Service_CECD, "Failed to roll back Inbox message after BoxInfo write error");
+        }
+        return false;
+    }
+    if (!write_mailbox()) {
+        if (!restore_mailbox()) {
+            LOG_ERROR(Service_CECD, "Failed to restore CECD mailbox metadata after a write error");
+        }
+        if (!restore_box_info()) {
+            LOG_ERROR(Service_CECD, "Failed to roll back Inbox BoxInfo after mailbox write error");
+        }
+        if (!delete_message()) {
+            LOG_ERROR(Service_CECD, "Failed to roll back Inbox message after mailbox write error");
+        }
+        return false;
+    }
+    return true;
+}
+
+void Module::Interface::SprAddSlot(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    const u32 title_id = rp.Pop<u32>();
+    const u32 flags = rp.Pop<u32>();
+    const u32 buffer_size = rp.Pop<u32>();
+    auto& buffer = rp.PopMappedBuffer();
+    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+
+    if (cecd->GetSprStatus() != Module::CecSprStatus::ReceiveReady) {
+        rb.Push(ResultInvalidSprState);
+        return;
+    }
+    if (title_id == 0 || flags != 0xFF || buffer_size < sizeof(Module::CecSprSlotHeader) ||
+        buffer_size > 0x20000 || buffer.GetSize() < buffer_size) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Usage));
+        return;
+    }
+
+    const auto metadata = std::find_if(
+        cecd->spr_recv_slots.begin(), cecd->spr_recv_slots.end(),
+        [title_id](const auto& slot) { return slot.title_id == title_id; });
+    if (metadata == cecd->spr_recv_slots.end() || metadata->size != buffer_size ||
+        metadata->size == 0 || metadata->send_method > 1) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Usage));
+        return;
+    }
+
+    std::vector<u8> slot_data(buffer_size);
+    buffer.Read(slot_data.data(), 0, buffer_size);
+    Module::CecSprSlotHeader slot_header{};
+    std::vector<std::vector<u8>> messages;
+    if (!Module::ParseSprReceivedSlot(slot_data, title_id, *metadata, slot_header, messages)) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Usage));
+        return;
+    }
+
+    for (auto& message : messages) {
+        if (!cecd->StoreReceivedMessage(title_id, {}, std::move(message), false, true)) {
+            rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                           ErrorSummary::InvalidState, ErrorLevel::Permanent));
+            return;
+        }
+    }
+    rb.Push(ResultSuccess);
+    LOG_INFO(Service_CECD, "SPR slot accepted for title {:#010x}: {} message(s), {} bytes",
+             title_id, slot_header.message_count, buffer_size);
+}
+
+void Module::Interface::SprFinaliseRecv(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+    const bool transitioned = cecd->TransitionSprStatus(Module::CecSprStatus::ReceiveReady,
+                                                        Module::CecSprStatus::Receive);
+    rb.Push(transitioned ? ResultSuccess : ResultInvalidSprState);
+}
+
+void Module::Interface::SprDone(Kernel::HLERequestContext& ctx) {
+    IPC::RequestParser rp(ctx);
+    const bool success = rp.Pop<bool>();
+    IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+    if (success) {
+        const bool transitioned = cecd->TransitionSprStatus(Module::CecSprStatus::Receive,
+                                                            Module::CecSprStatus::ConnectionFinished);
+        if (transitioned) {
+            cecd->spr_recv_slots.clear();
+            cecd->spr_sent_titles.clear();
+        }
+        rb.Push(transitioned ? ResultSuccess : ResultInvalidSprState);
+    } else {
+        cecd->ResetSprStatus();
+        rb.Push(ResultSuccess);
+    }
+}
+
 void Module::Interface::Start(Kernel::HLERequestContext& ctx) {
     cecd->ProcessPendingStreetPassPackets();
 
@@ -1622,20 +2321,28 @@ void Module::Interface::Start(Kernel::HLERequestContext& ctx) {
         cecd->BroadcastAllOutboxMessages();
     }
 
+    const bool handled = cecd->ApplyCecStateCommand(command);
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
     rb.Push(ResultSuccess);
 
-    LOG_WARNING(Service_CECD, "(STUBBED) called, command={}", cecd->GetCecCommandAsString(command));
+    if (!handled) {
+        LOG_WARNING(Service_CECD, "(STUBBED) called, command={}",
+                    cecd->GetCecCommandAsString(command));
+    }
 }
 
 void Module::Interface::Stop(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
     const CecCommand command = rp.PopEnum<CecCommand>();
 
+    const bool handled = cecd->ApplyCecStateCommand(command);
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
     rb.Push(ResultSuccess);
 
-    LOG_WARNING(Service_CECD, "(STUBBED) called, command={}", cecd->GetCecCommandAsString(command));
+    if (!handled) {
+        LOG_WARNING(Service_CECD, "(STUBBED) called, command={}",
+                    cecd->GetCecCommandAsString(command));
+    }
 }
 
 void Module::Interface::GetCecInfoBuffer(Kernel::HLERequestContext& ctx) {
@@ -1659,9 +2366,9 @@ void Module::Interface::GetCecdState(Kernel::HLERequestContext& ctx) {
 
     IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
     rb.Push(ResultSuccess);
-    rb.PushEnum(CecdState::NdmStatusIdle);
+    rb.PushEnum(cecd->cec_state);
 
-    LOG_WARNING(Service_CECD, "(STUBBED) called");
+    LOG_DEBUG(Service_CECD, "state={}", static_cast<u32>(cecd->cec_state));
 }
 
 void Module::Interface::GetCecInfoEventHandle(Kernel::HLERequestContext& ctx) {
@@ -1683,7 +2390,7 @@ void Module::Interface::GetChangeStateEventHandle(Kernel::HLERequestContext& ctx
     rb.Push(ResultSuccess);
     rb.PushCopyObjects(cecd->change_state_event);
 
-    LOG_WARNING(Service_CECD, "(STUBBED) called");
+    LOG_DEBUG(Service_CECD, "called");
 }
 
 void Module::Interface::OpenAndWrite(Kernel::HLERequestContext& ctx) {

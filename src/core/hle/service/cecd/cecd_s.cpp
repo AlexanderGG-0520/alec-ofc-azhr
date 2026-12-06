@@ -36,6 +36,17 @@ CECD_S::CECD_S(std::shared_ptr<Module> cecd)
         {0x001F, nullptr, "GetEventLogStart"},
         // cecd:s commands
         {0x0402, &CECD_S::GetCecInfoEventHandleSys, "GetCecInfoEventHandleSys"},
+        {0x040A, &CECD_S::SprCreate, "SprCreate"},
+        {0x040B, &CECD_S::SprInitialise, "SprInitialise"},
+        {0x040C, &CECD_S::SprGetSendSlotsMetadata, "SprGetSendSlotsMetadata"},
+        {0x040D, &CECD_S::SprGetSlot, "SprGetSlot"},
+        {0x040E, &CECD_S::SprSetTitleSent, "SprSetTitleSent"},
+        {0x040F, &CECD_S::SprFinaliseSend, "SprFinaliseSend"},
+        {0x0410, &CECD_S::SprStartRecv, "SprStartRecv"},
+        {0x0411, &CECD_S::SprSetRecvSlotsMetadata, "SprSetRecvSlotsMetadata"},
+        {0x0412, &CECD_S::SprAddSlot, "SprAddSlot"},
+        {0x0413, &CECD_S::SprFinaliseRecv, "SprFinaliseRecv"},
+        {0x0414, &CECD_S::SprDone, "SprDone"},
         // clang-format on
     };
 
