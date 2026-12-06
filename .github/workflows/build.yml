@@ -83,7 +83,7 @@ jobs:
       CCACHE_SLOPPINESS: time_macros
       OS: linux
       TARGET: ${{ matrix.target }}
-      SHOULD_RUN: ${{ (matrix.target != 'appimage-wayland' || github.ref_type == 'tag' || github.ref_name == 'fix/yw-appimage-qt612' || github.head_ref == 'fix/yw-appimage-qt612') }}
+      SHOULD_RUN: ${{ (matrix.target != 'appimage-wayland' || github.ref_type == 'tag' || github.ref_name == 'fix/yw-appimage-qt612' || github.head_ref == 'fix/yw-appimage-qt612' || github.ref_name == 'feature/yw-netpass-compatibility' || github.head_ref == 'feature/yw-netpass-compatibility') }}
       CACHE_ENABLED: ${{ github.ref_type != 'tag' }}
     steps:
       - uses: actions/checkout@v6
@@ -148,7 +148,7 @@ jobs:
           name: linux-x86_64-appimage
           path: appimages
       - uses: actions/download-artifact@v7
-        if: github.ref_type == 'tag' || github.ref_name == 'fix/yw-appimage-qt612' || github.head_ref == 'fix/yw-appimage-qt612'
+        if: github.ref_type == 'tag' || github.ref_name == 'fix/yw-appimage-qt612' || github.head_ref == 'fix/yw-appimage-qt612' || github.ref_name == 'feature/yw-netpass-compatibility' || github.head_ref == 'feature/yw-netpass-compatibility'
         with:
           name: linux-x86_64-appimage-wayland
           path: appimages
