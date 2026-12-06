@@ -224,7 +224,51 @@
      </layout>
     </widget>
    </item>
-    <item>
+   <item>
+    <widget class="QGroupBox" name="linux_qt_groupBox">
+     <property name="title">
+      <string>Linux Qt Compatibility (Restart Required)</string>
+     </property>
+     <layout class="QVBoxLayout" name="linux_qt_layout">
+      <item>
+       <layout class="QHBoxLayout" name="qt_platform_layout">
+        <item>
+         <widget class="QLabel" name="qt_platform_label">
+          <property name="text"><string>Windowing System</string></property>
+          <property name="buddy"><cstring>qt_platform_combobox</cstring></property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QComboBox" name="qt_platform_combobox">
+          <item><property name="text"><string>Automatic (Recommended)</string></property></item>
+          <item><property name="text"><string>Wayland</string></property></item>
+          <item><property name="text"><string>X11 / XWayland</string></property></item>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="disable_qt_shader_disk_cache">
+        <property name="text"><string>Disable Qt shader disk cache</string></property>
+        <property name="toolTip"><string>For Qt rendering compatibility; does not disable Azahar's game shader cache.</string></property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="disable_nvidia_wayland_gl_workaround">
+        <property name="text"><string>Disable automatic NVIDIA Wayland OpenGL workaround</string></property>
+        <property name="toolTip"><string>Restore Qt's original driver sanity check. Use if the automatic workaround causes instability.</string></property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QLabel" name="linux_qt_restart_note">
+        <property name="wordWrap"><bool>true</bool></property>
+        <property name="text"><string>Restart Azahar to apply. External environment variables and the -platform argument take precedence. If a platform fails to start, use -platform xcb to recover when X11 is available.</string></property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
     <spacer>
      <property name="orientation">
       <enum>Qt::Vertical</enum>

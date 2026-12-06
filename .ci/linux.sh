@@ -8,7 +8,7 @@ if [[ "$TARGET" == "appimage"* ]] || [[ "$TARGET" == "clang"* ]]; then
                               -DENABLE_ROOM_STANDALONE=OFF)
     if [ "$TARGET" = "appimage-wayland" ]; then
         # Bundle required QT wayland libraries
-        export EXTRA_QT_PLUGINS="waylandcompositor"
+        export EXTRA_QT_MODULES="waylandcompositor"
         export EXTRA_PLATFORM_PLUGINS="libqwayland-egl.so;libqwayland-generic.so"
     fi
 else
