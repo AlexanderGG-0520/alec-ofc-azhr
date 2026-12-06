@@ -3,6 +3,7 @@
 // Refer to the LICENSE file included.
 
 #include <array>
+#include <cstddef>
 #include <limits>
 #include "core/file_sys/ivfc_archive.h"
 #include "core/file_sys/plugin_3gx.h"
@@ -25,23 +26,23 @@ TEST_CASE("3GX header sizes preserve v2 and validate v3", "[core][file_sys][plug
     std::memcpy(bytes.data(), FileSys::THREE_GX_MAGIC_V2, 8);
     bytes[12] = 0xFF; // V2 reserved bytes are not a header size.
     bytes[13] = 0xFF;
-    REQUIRE(Get3GXHeaderSize(bytes) == 0x94);
-    REQUIRE(Get3GXHeaderSize(std::span<const u8>{bytes}.first(0x94)) == 0x94);
+    REQUIRE(Get3GXHeaderSize(bytes) == std::size_t{0x94});
+    REQUIRE(Get3GXHeaderSize(std::span<const u8>{bytes}.first(0x94)) == std::size_t{0x94});
     REQUIRE_FALSE(Get3GXHeaderSize(std::span<const u8>{bytes}.first(0x93)));
 
     std::memcpy(bytes.data(), FileSys::THREE_GX_MAGIC_V3, 8);
     bytes[13] = 0;
     bytes[12] = 0x94; // No extension fields.
-    REQUIRE(Get3GXHeaderSize(bytes) == 0x94);
+    REQUIRE(Get3GXHeaderSize(bytes) == std::size_t{0x94});
     bytes[12] = 0x9C;
-    REQUIRE(Get3GXHeaderSize(bytes) == 0x9C);
+    REQUIRE(Get3GXHeaderSize(bytes) == std::size_t{0x9C});
     REQUIRE_FALSE(Get3GXHeaderSize(std::span<const u8>{bytes}.first(0x9B)));
     bytes[12] = 0x98; // Partial built-in-data field pair.
     REQUIRE_FALSE(Get3GXHeaderSize(bytes));
     bytes[12] = 0x93;
     REQUIRE_FALSE(Get3GXHeaderSize(bytes));
     bytes[12] = 0xA0; // Complete forward-compatible extension.
-    REQUIRE(Get3GXHeaderSize(bytes) == 0xA0);
+    REQUIRE(Get3GXHeaderSize(bytes) == std::size_t{0xA0});
     bytes[12] = 0xA1;
     REQUIRE_FALSE(Get3GXHeaderSize(bytes));
     bytes[7] = '4';
