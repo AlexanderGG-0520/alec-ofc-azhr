@@ -42,6 +42,7 @@ bool CommitSprInboxUpdate(const std::function<bool()>& write_message,
                          const std::function<bool()>& restore_box_info,
                          const std::function<bool()>& restore_mailbox,
                          const std::function<bool()>& delete_message);
+bool CanAppendSprInboxMessage(u32 current_box_size, u32 message_size, u32 max_box_size);
 
 class Module final : public std::enable_shared_from_this<Module> {
 public:

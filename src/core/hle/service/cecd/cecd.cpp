@@ -6,6 +6,7 @@
 #include <charconv>
 #include <chrono>
 #include <ctime>
+#include <limits>
 #include <optional>
 #include <boost/serialization/shared_ptr.hpp>
 #include <boost/serialization/unique_ptr.hpp>
@@ -76,6 +77,9 @@ using CecSystemInfoType = Module::CecSystemInfoType;
 constexpr std::size_t MaxRoomStreetPassMessageSize = 0x20000;
 constexpr std::size_t StreetPassRoomHeaderSize = sizeof(u32);
 constexpr std::size_t StreetPassHmacSize = 0x20;
+constexpr u32 MaxInboxMessageCount = 128;
+constexpr u64 MaxInboxBoxInfoSize =
+    sizeof(Module::CecBoxInfoHeader) + MaxInboxMessageCount * sizeof(Module::CecMessageHeader);
 
 struct RoomCecTimestamp {
     u32_le year;
@@ -568,7 +572,7 @@ bool Module::ReconcileInboxBoxInfo(const u32 program_id) {
         return false;
     }
     auto info_file = std::move(info_result).Unwrap();
-    const u32 old_file_size = static_cast<u32>(info_file->GetSize());
+    const u64 old_file_size = info_file->GetSize();
     CecBoxInfoHeader box{};
     if (old_file_size < sizeof(box) ||
         info_file->Read(0, sizeof(box), reinterpret_cast<u8*>(&box)).Failed() ||
@@ -584,10 +588,9 @@ bool Module::ReconcileInboxBoxInfo(const u32 program_id) {
         info_file->Close();
         return false;
     }
-    constexpr u32 max_directory_entries = 128;
     auto dir = std::move(dir_result).Unwrap();
-    std::vector<FileSys::Entry> entries(max_directory_entries);
-    const u32 entry_count = dir->Read(max_directory_entries, entries.data());
+    std::vector<FileSys::Entry> entries(MaxInboxMessageCount);
+    const u32 entry_count = dir->Read(MaxInboxMessageCount, entries.data());
     dir->Close();
 
     std::vector<std::pair<std::string, CecMessageHeader>> headers;
@@ -610,11 +613,12 @@ bool Module::ReconcileInboxBoxInfo(const u32 program_id) {
             continue;
         }
         auto file = std::move(result).Unwrap();
-        const u32 size = static_cast<u32>(file->GetSize());
-        if (size < sizeof(CecMessageHeader) || size > MaxRoomStreetPassMessageSize) {
+        const u64 size64 = file->GetSize();
+        if (size64 < sizeof(CecMessageHeader) || size64 > MaxRoomStreetPassMessageSize) {
             file->Close();
             continue;
         }
+        const u32 size = static_cast<u32>(size64);
         CecMessageHeader header{};
         const auto read_result =
             file->Read(0, sizeof(header), reinterpret_cast<u8*>(&header));
@@ -683,6 +687,13 @@ bool Module::ReconcileInboxBoxInfo(const u32 program_id) {
     return true;
 }
 
+bool CanAppendSprInboxMessage(const u32 current_box_size, const u32 message_size,
+                              const u32 max_box_size) {
+    const u64 new_box_size = static_cast<u64>(current_box_size) + message_size;
+    return new_box_size <= std::numeric_limits<u32>::max() &&
+           (max_box_size == 0 || new_box_size <= max_box_size);
+}
+
 bool Module::StoreReceivedMessage(const u32 program_id,
                                   const std::array<u8, 6>& sender_mac,
                                   std::vector<u8> message, const bool from_room,
@@ -736,11 +747,12 @@ bool Module::StoreReceivedMessage(const u32 program_id,
     }
 
     auto info_file = std::move(info_result).Unwrap();
-    const u32 info_size = static_cast<u32>(info_file->GetSize());
-    if (info_size < sizeof(CecBoxInfoHeader)) {
+    const u64 info_size64 = info_file->GetSize();
+    if (info_size64 < sizeof(CecBoxInfoHeader) || info_size64 > MaxInboxBoxInfoSize) {
         info_file->Close();
         return false;
     }
+    const u32 info_size = static_cast<u32>(info_size64);
 
     std::vector<u8> info_buffer(info_size);
     if (info_file->Read(0, info_size, info_buffer.data()).Failed()) {
@@ -780,6 +792,12 @@ bool Module::StoreReceivedMessage(const u32 program_id,
 
     const u32 existing_count =
         static_cast<u32>((info_buffer.size() - sizeof(CecBoxInfoHeader)) / sizeof(CecMessageHeader));
+    if (existing_count >= MaxInboxMessageCount) {
+        LOG_WARNING(Service_CECD, "StreetPass inbox reached its supported index limit for {}",
+                    program_id);
+        info_file->Close();
+        return false;
+    }
     info_header.message_num = existing_count;
 
     const u32 stored_message_size = static_cast<u32>(message_header.message_size);
@@ -787,8 +805,8 @@ bool Module::StoreReceivedMessage(const u32 program_id,
          info_header.message_num >= info_header.max_message_num) ||
         (info_header.max_message_size != 0 &&
          stored_message_size > info_header.max_message_size) ||
-        (info_header.max_box_size != 0 &&
-         static_cast<u64>(info_header.box_size) + stored_message_size > info_header.max_box_size)) {
+        !CanAppendSprInboxMessage(info_header.box_size, stored_message_size,
+                                  info_header.max_box_size)) {
         LOG_WARNING(Service_CECD,
                     "StreetPass inbox is full for program {:#010x}; dropping message", program_id);
         info_file->Close();
@@ -806,12 +824,13 @@ bool Module::StoreReceivedMessage(const u32 program_id,
     }
 
     auto mbox_file = std::move(mbox_result).Unwrap();
-    const u32 mbox_size = static_cast<u32>(mbox_file->GetSize());
-    if (mbox_size < sizeof(CecMBoxInfoHeader)) {
+    const u64 mbox_size64 = mbox_file->GetSize();
+    if (mbox_size64 < sizeof(CecMBoxInfoHeader) || mbox_size64 > 0x10000) {
         mbox_file->Close();
         info_file->Close();
         return false;
     }
+    const u32 mbox_size = static_cast<u32>(mbox_size64);
 
     std::vector<u8> mbox_buffer(mbox_size);
     if (mbox_file->Read(0, mbox_size, mbox_buffer.data()).Failed()) {
@@ -1878,6 +1897,12 @@ void Module::Interface::SprGetSendSlotsMetadata(Kernel::HLERequestContext& ctx) 
         rb.Push<u32>(0);
         return;
     }
+    if (buffer_size > buffer.GetSize()) {
+        rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
+                       ErrorSummary::InvalidState, ErrorLevel::Usage));
+        rb.Push<u32>(0);
+        return;
+    }
     const std::size_t max_slots = buffer_size / sizeof(Module::CecSprSlotMetadata);
     std::vector<Module::CecSprSlotMetadata> metadata;
     if (!cecd->BuildSprSendSlotMetadata(metadata, max_slots)) {
@@ -1908,7 +1933,7 @@ void Module::Interface::SprGetSlot(Kernel::HLERequestContext& ctx) {
         return;
     }
     if (title_id == 0 || buffer_size < sizeof(Module::CecSprSlotHeader) ||
-        buffer_size > MaxRoomStreetPassMessageSize) {
+        buffer_size > MaxRoomStreetPassMessageSize || buffer_size > buffer.GetSize()) {
         rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
                        ErrorSummary::InvalidState, ErrorLevel::Usage));
         return;
@@ -2085,7 +2110,8 @@ void Module::Interface::SprSetRecvSlotsMetadata(Kernel::HLERequestContext& ctx) 
         rb.Push(ResultInvalidSprState);
         return;
     }
-    if (buffer_size % sizeof(Module::CecSprSlotMetadata) != 0 ||
+    if (buffer_size > buffer.GetSize() ||
+        buffer_size % sizeof(Module::CecSprSlotMetadata) != 0 ||
         buffer_size / sizeof(Module::CecSprSlotMetadata) > 24) {
         rb.Push(Result(ErrorDescription::InvalidResultValue, ErrorModule::CEC,
                        ErrorSummary::InvalidState, ErrorLevel::Usage));
@@ -2150,6 +2176,7 @@ bool Module::ParseSprReceivedSlot(const std::span<const u8> slot_data, const u32
             message_header.header_size < sizeof(message_header) ||
             message_header.message_size != expected_size ||
             message_header.message_size > MaxSprSlotSize ||
+            message_header.send_method != metadata.send_method ||
             message_header.batch_id != slot_header.batch_id ||
             message_header.message_size > slot_data.size() - offset ||
             !message_ids.insert(message_header.message_id).second) {

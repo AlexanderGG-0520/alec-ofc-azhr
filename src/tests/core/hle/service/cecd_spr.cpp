@@ -10,6 +10,7 @@
 namespace {
 
 using Service::CECD::CommitSprInboxUpdate;
+using Service::CECD::CanAppendSprInboxMessage;
 using Service::CECD::Module;
 
 constexpr u32 TestTitleId = 0x00040000;
@@ -18,7 +19,7 @@ constexpr std::size_t MaxSprSlotSize = 0x20000;
 constexpr std::size_t HmacSize = 0x20;
 
 std::vector<u8> MakeMessage(u32 title_id, u32 batch_id, std::array<u8, 8> message_id,
-                            std::size_t body_size = 16) {
+                            std::size_t body_size = 16, u8 send_method = 0) {
     const std::size_t message_size = sizeof(Module::CecMessageHeader) + body_size + HmacSize;
     std::vector<u8> bytes(message_size);
     Module::CecMessageHeader header{};
@@ -28,6 +29,7 @@ std::vector<u8> MakeMessage(u32 title_id, u32 batch_id, std::array<u8, 8> messag
     header.body_size = static_cast<u32>(body_size);
     header.title_id = title_id;
     header.batch_id = batch_id;
+    header.send_method = send_method;
     header.message_id = message_id;
     std::memcpy(bytes.data(), &header, sizeof(header));
     return bytes;
@@ -100,6 +102,13 @@ TEST_CASE("CECD accepts slots only when data and registered metadata agree",
         REQUIRE_FALSE(Parse(valid_slot, TestTitleId, TestTitleId,
                             static_cast<u32>(valid_slot.size()), parsed_header, parsed_messages,
                             2));
+
+        const auto mismatched_message = MakeMessage(
+            TestTitleId, TestBatchId, {1, 2, 3, 4, 5, 6, 7, 8}, 16, 1);
+        const auto mismatched_method_slot = MakeSlot({mismatched_message});
+        REQUIRE_FALSE(Parse(mismatched_method_slot, TestTitleId, TestTitleId,
+                            static_cast<u32>(mismatched_method_slot.size()), parsed_header,
+                            parsed_messages, 0));
     }
 
     SECTION("rejects a slot beyond the protocol size limit") {
@@ -201,4 +210,12 @@ TEST_CASE("CECD validates registered receive slot limits and metadata",
     REQUIRE_FALSE(Module::ValidateSprReceiveMetadata(invalid));
     invalid[0].size = 0x20001;
     REQUIRE_FALSE(Module::ValidateSprReceiveMetadata(invalid));
+}
+
+TEST_CASE("CECD Inbox size accounting rejects overflow and configured capacity overruns",
+          "[core][service][cecd][spr][bounds]") {
+    REQUIRE(CanAppendSprInboxMessage(100, 20, 120));
+    REQUIRE(CanAppendSprInboxMessage(100, 20, 0));
+    REQUIRE_FALSE(CanAppendSprInboxMessage(101, 20, 120));
+    REQUIRE_FALSE(CanAppendSprInboxMessage(0xFFFFFFF0, 0x20, 0));
 }
