@@ -10,9 +10,19 @@ checks that the process stays alive. The Wayland variant is tested via XCB in
 this initial smoke test; native Wayland, FUSE mounting, real GPU drivers and game
 startup still require separate tests.
 
-The Wayland build requests Qt modules via linuxdeploy-plugin-qt's documented
-`EXTRA_QT_MODULES` variable. This corrects the previous `EXTRA_QT_PLUGINS`
-spelling, but is not proof of the reported crash's root cause.
+Both distributed x86_64 AppImage variants use the pinned Qt 6.12.1 SDK on
+the existing Debian build container. CI checks the compiler's Qt component
+paths and qmake version; the Wayland image explicitly includes libqwayland.so
+and wayland-graphics-integration-client/libqt-plugin-wayland-egl.so, deploys
+its dependencies, and checks that both plugins exist in the final artifact.
+Non-AppImage builds retain their previous Qt selection.
+
+The tested experiment (run 47538641796) produced a Qt 6.12.1 image which
+failed OpenGL capability checks without the EGL integration. Repacking that
+same binary with the EGL integration (run 47584931059) passed X11 startup
+smoke and the user's NVIDIA Wayland game test. This does not isolate the
+original Qt 6.8.2 composition defect to a particular Qt patch. The unified
+production build still requires its own regression validation.
 
 ## Reproduce a startup crash locally
 

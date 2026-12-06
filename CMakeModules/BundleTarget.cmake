@@ -115,7 +115,19 @@ if (BUNDLE_TARGET_EXECUTE)
 
         if (enable_qt)
             # Find qmake to make sure the plugin uses the right version of Qt.
-            find_program(qmake_executable qmake6 PATHS "${QT_HOST_PATH}/bin")
+            if (DEFINED ENV{YW_QT_SDK_PREFIX})
+                find_program(qmake_executable NAMES qmake6 qmake
+                    PATHS "$ENV{YW_QT_SDK_PREFIX}/bin" NO_DEFAULT_PATH REQUIRED)
+                execute_process(COMMAND "${qmake_executable}" -query QT_VERSION
+                    OUTPUT_VARIABLE sdk_qt_version OUTPUT_STRIP_TRAILING_WHITESPACE
+                    COMMAND_ERROR_IS_FATAL ANY)
+                if (NOT sdk_qt_version STREQUAL "6.12.1")
+                    message(FATAL_ERROR "Unexpected AppImage Qt: ${sdk_qt_version}")
+                endif()
+                message(STATUS "AppImage Qt: ${sdk_qt_version}")
+            else()
+                find_program(qmake_executable qmake6 PATHS "${QT_HOST_PATH}/bin")
+            endif()
 
             set(extra_linuxdeploy_env "QMAKE=${qmake_executable}")
             set(extra_linuxdeploy_args --plugin qt)
@@ -138,6 +150,33 @@ if (BUNDLE_TARGET_EXECUTE)
             ERROR_VARIABLE linuxdeploy_appdir_error)
         if (NOT linuxdeploy_appdir_result EQUAL "0")
             message(FATAL_ERROR "linuxdeploy failed to create AppDir w/ exit code ${linuxdeploy_appdir_result}:\n${linuxdeploy_appdir_error}")
+        endif()
+
+        # linuxdeploy-plugin-qt does not automatically deploy the Wayland EGL
+        # client integration. Explicitly deploy it before creating the image.
+        if (enable_qt AND DEFINED ENV{YW_QT_SDK_PREFIX} AND "$ENV{TARGET}" STREQUAL "appimage-wayland")
+            set(egl_plugin "wayland-graphics-integration-client/libqt-plugin-wayland-egl.so")
+            set(egl_source "$ENV{YW_QT_SDK_PREFIX}/plugins/${egl_plugin}")
+            set(egl_dest "${appdir_path}/usr/plugins/${egl_plugin}")
+            if (NOT EXISTS "${egl_source}" OR NOT EXISTS "${appdir_path}/usr/plugins/platforms/libqwayland.so")
+                message(FATAL_ERROR "Qt Wayland platform or EGL client integration missing")
+            endif()
+            get_filename_component(egl_dir "${egl_dest}" DIRECTORY)
+            file(MAKE_DIRECTORY "${egl_dir}")
+            file(COPY_FILE "${egl_source}" "${egl_dest}")
+            execute_process(COMMAND ${CMAKE_COMMAND} -E env
+                "LD_LIBRARY_PATH=${appdir_path}/usr/lib:$ENV{YW_QT_SDK_PREFIX}/lib"
+                "${linuxdeploy_executable}" --appdir "${appdir_path}"
+                --deploy-deps-only "${egl_dest}"
+                COMMAND_ERROR_IS_FATAL ANY)
+            # Check from the staged image, without the SDK on the search path.
+            execute_process(COMMAND ${CMAKE_COMMAND} -E env
+                "LD_LIBRARY_PATH=${appdir_path}/usr/lib" ldd "${egl_dest}"
+                OUTPUT_VARIABLE egl_dependencies COMMAND_ERROR_IS_FATAL ANY)
+            if (egl_dependencies MATCHES "not found")
+                message(FATAL_ERROR "Unresolved Wayland EGL dependencies:\n${egl_dependencies}")
+            endif()
+            message(STATUS "Wayland EGL dependencies:\n${egl_dependencies}")
         endif()
 
         # Keep license texts inside the AppImage, including individually packed targets.

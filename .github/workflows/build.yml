@@ -83,7 +83,7 @@ jobs:
       CCACHE_SLOPPINESS: time_macros
       OS: linux
       TARGET: ${{ matrix.target }}
-      SHOULD_RUN: ${{ (matrix.target != 'appimage-wayland' || github.ref_type == 'tag' || github.ref_name == 'fix/yw-appimage-startup' || github.head_ref == 'fix/yw-appimage-startup') }}
+      SHOULD_RUN: ${{ (matrix.target != 'appimage-wayland' || github.ref_type == 'tag' || github.ref_name == 'fix/yw-appimage-qt612' || github.head_ref == 'fix/yw-appimage-qt612') }}
       CACHE_ENABLED: ${{ github.ref_type != 'tag' }}
     steps:
       - uses: actions/checkout@v6
@@ -98,6 +98,12 @@ jobs:
           key: ${{ github.job }}-${{ matrix.target }}-${{ github.sha }}
           restore-keys: |
             ${{ github.job }}-${{ matrix.target }}-
+      - name: Restore pinned AppImage Qt SDK
+        if: ${{ contains(matrix.target, 'appimage') && env.SHOULD_RUN == 'true' }}
+        uses: actions/cache@v5
+        with:
+          path: .qt-sdk
+          key: yw-qt-sdk-linux-x64-6.12.1-v1
       - name: Build
         if: ${{ env.SHOULD_RUN == 'true' }}
         run: ./.ci/linux.sh
@@ -142,7 +148,7 @@ jobs:
           name: linux-x86_64-appimage
           path: appimages
       - uses: actions/download-artifact@v7
-        if: github.ref_type == 'tag' || github.ref_name == 'fix/yw-appimage-startup' || github.head_ref == 'fix/yw-appimage-startup'
+        if: github.ref_type == 'tag' || github.ref_name == 'fix/yw-appimage-qt612' || github.head_ref == 'fix/yw-appimage-qt612'
         with:
           name: linux-x86_64-appimage-wayland
           path: appimages
