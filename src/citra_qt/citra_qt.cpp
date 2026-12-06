@@ -1201,7 +1201,7 @@ void GMainWindow::ConnectMenuEvents() {
         catalog->addItem(tr("YWB2 catalog"), false);
         catalog->addItem(tr("YW3 catalog"), true);
         layout->addWidget(catalog);
-        const auto aura_label = [this, catalog](u16 value) {
+        const auto aura_label = [catalog](u16 value) {
             if (value == 0) {
                 return tr("Consumed / empty");
             }
