@@ -135,6 +135,13 @@ public:
     /// Incrementing this variable indicates that all previous resource ticks can be safely deleted.
     u64 GetResourceTick();
 
+    /// Most recently completed GPU submission tick.
+    u64 GetResourceFreeTick();
+
+    u64 GetResourceRecycleTick() {
+        return GetResourceFreeTick();
+    }
+
     /// Submits and waits for current GPU work.
     void Finish();
 
