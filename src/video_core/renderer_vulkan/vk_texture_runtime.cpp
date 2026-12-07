@@ -309,6 +309,11 @@ VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
 }
 
 u64 TextureRuntime::GetResourceTick() {
+    return scheduler.GetMasterSemaphore()->CurrentTick();
+}
+
+u64 TextureRuntime::GetResourceFreeTick() {
+    scheduler.GetMasterSemaphore()->Refresh();
     return scheduler.GetMasterSemaphore()->KnownGpuTick();
 }
 
