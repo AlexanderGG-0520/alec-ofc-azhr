@@ -318,10 +318,20 @@ def aggregate(trials):
     settings = trials[0]["logged_settings"]
     if any(t["logged_settings"] != settings for t in trials):
         return {"pass": False, "trials": len(trials), "error": "settings changed between trials"}
-    return {"pass": True, "trials": len(trials), "logged_settings": settings,
-            "median": {key: statistics.median(t["frame_times"][key] for t in trials)
-                       for key in METRICS},
-            "sampled_peak_rss_kib": max(t["sampled_peak_rss_kib"] for t in trials)}
+    result = {"pass": True, "trials": len(trials), "logged_settings": settings,
+              "median": {key: statistics.median(t["frame_times"][key] for t in trials)
+                         for key in METRICS},
+              "sampled_peak_rss_kib": max(t["sampled_peak_rss_kib"] for t in trials)}
+    if all(t.get("surface_cache") is not None for t in trials):
+        samples = [normalize_surface_cache(t["surface_cache"]) for t in trials]
+        rates = [surface_rates(s) for s in samples]
+        result["surface_cache_median"] = {
+            key: statistics.median(s[key] for s in samples)
+            for key in ("frame",) + SURFACE_COUNTERS}
+        result["surface_cache_rates_median"] = {
+            key: statistics.median(r[key] for r in rates) if all(r[key] is not None for r in rates)
+            else None for key in ("recycle_hit_rate", "match_hit_rate")}
+    return result
 
 
 def compare(baseline, candidate):
@@ -335,7 +345,21 @@ def compare(baseline, candidate):
         changes[key] = {"baseline": old, "candidate": new,
                         "delta_ms": new - old,
                         "delta_percent": (new - old) / old * 100 if old else None}
-    return {"comparable": True, "metrics": changes}
+    result = {"comparable": True, "metrics": changes}
+    old_cache = baseline.get("surface_cache_median")
+    new_cache = candidate.get("surface_cache_median")
+    if old_cache is None or new_cache is None:
+        result["surface_cache_comparison"] = {
+            "comparable": False, "reason": "surface telemetry missing from one or both builds"}
+    else:
+        result["surface_cache_comparison"] = {
+            "comparable": True,
+            "scope": "whole renderer lifetime, including startup; not warmup trimmed",
+            "baseline": old_cache, "candidate": new_cache,
+            "delta": {k: new_cache[k] - old_cache[k] for k in SURFACE_COUNTERS},
+            "baseline_rates": baseline["surface_cache_rates_median"],
+            "candidate_rates": candidate["surface_cache_rates_median"]}
+    return result
 
 
 def matrix(args):
