@@ -619,8 +619,25 @@ GMainWindow::GMainWindow(Core::System& system_)
                                       static_cast<double>(QCoreApplication::applicationPid()));
                         result.insert(QStringLiteral("active"), active);
                         result.insert(QStringLiteral("input_pending"), system.qa_input.Pending());
-                        result.insert(QStringLiteral("paused"),
-                                      active && system.frame_limiter.IsFrameAdvancing());
+                        const auto frame = system.frame_limiter.GetFrameAdvanceState();
+                        const auto state = system.qa_state.Get();
+                        result.insert(QStringLiteral("paused"), active && frame.enabled);
+                        result.insert(QStringLiteral("frame_waiting"), active && frame.waiting_at_frame);
+                        result.insert(QStringLiteral("frame_boundary"),
+                                      QString::number(static_cast<qulonglong>(frame.boundary)));
+                        const char* phase = "idle";
+                        switch (state.phase) {
+                        case Core::QAStateRequest::Phase::Pending: phase = "pending"; break;
+                        case Core::QAStateRequest::Phase::Completed: phase = "completed"; break;
+                        case Core::QAStateRequest::Phase::Failed: phase = "failed"; break;
+                        default: break;
+                        }
+                        result.insert(QStringLiteral("state_request"), QJsonObject{
+                            {QStringLiteral("id"), QString::number(static_cast<qulonglong>(state.id))},
+                            {QStringLiteral("phase"), QString::fromLatin1(phase)},
+                            {QStringLiteral("slot"), static_cast<int>(state.slot)},
+                            {QStringLiteral("load"), state.load},
+                            {QStringLiteral("error"), QString::fromStdString(state.error)}});
                         result.insert(QStringLiteral("title_id"), active
                             ? QString::fromStdString(fmt::format("{:016X}", game_title_id))
                             : QString{});
@@ -628,7 +645,8 @@ GMainWindow::GMainWindow(Core::System& system_)
                                       static_cast<int>(Settings::values.graphics_api.GetValue()));
                         result.insert(QStringLiteral("resolution"),
                                       static_cast<int>(Settings::values.resolution_factor.GetValue()));
-                        if (active && system.IsPoweredOn()) {
+                        if (active && system.IsPoweredOn() &&
+                            state.phase != Core::QAStateRequest::Phase::Pending) {
                             // Read the cached UI sample without resetting performance counters.
                             const auto stats = system.GetLastPerfStats();
                             result.insert(QStringLiteral("telemetry"), QJsonObject{
@@ -644,6 +662,8 @@ GMainWindow::GMainWindow(Core::System& system_)
                     } else if (QApplication::activeModalWidget() || bundle_operation_running ||
                                game_shutdown_delayed) {
                         error = QStringLiteral("frontend busy");
+                    } else if (system.qa_state.Pending()) {
+                        error = QStringLiteral("savestate operation pending");
                     } else if (command == QStringLiteral("quit") ||
                                command == QStringLiteral("stop")) {
                         if (movie.GetPlayMode() != Core::Movie::PlayMode::None) {
@@ -661,6 +681,25 @@ GMainWindow::GMainWindow(Core::System& system_)
                         error = QStringLiteral("no active game");
                     } else if (movie.GetPlayMode() != Core::Movie::PlayMode::None) {
                         error = QStringLiteral("live controls unavailable during movie playback/recording");
+                    } else if (command == QStringLiteral("state-save") ||
+                               command == QStringLiteral("state-load")) {
+                        const int slot = object.value(QStringLiteral("slot")).toInt(-1);
+                        if (slot < 1 || slot >= static_cast<int>(Core::SaveStateSlotCount)) {
+                            error = QStringLiteral("QA savestate slot must be 1..10");
+                        } else if (system.frame_limiter.IsFrameAdvancing() || !emu_thread->IsRunning()) {
+                            error = QStringLiteral("resume emulation before savestate operation");
+                        } else if (system.qa_input.Pending() ||
+                                   system.GPU().Renderer().IsScreenshotPending()) {
+                            error = QStringLiteral("wait for pending input or capture to finish");
+                        } else if (const auto id = system.QueueQAState(
+                                       command == QStringLiteral("state-load"),
+                                       static_cast<u32>(slot))) {
+                            result.insert(QStringLiteral("queued"), true);
+                            result.insert(QStringLiteral("state_id"),
+                                          QString::number(static_cast<qulonglong>(*id)));
+                        } else {
+                            error = QStringLiteral("unable to queue savestate");
+                        }
                     } else if (command == QStringLiteral("screenshot")) {
                         const QString screen = object.value(QStringLiteral("screen")).toString();
                         const int scale = object.value(QStringLiteral("scale")).toInt(-1);
@@ -766,11 +805,14 @@ GMainWindow::GMainWindow(Core::System& system_)
                             OnResumeGame(false);
                         }
                     } else if (command == QStringLiteral("advance")) {
-                        if (!system.frame_limiter.IsFrameAdvancing()) {
-                            error = QStringLiteral("pause before advancing a frame");
+                        const auto frame = system.frame_limiter.GetFrameAdvanceState();
+                        if (!frame.enabled || !frame.waiting_at_frame ||
+                            !system.frame_limiter.TryAdvanceAtFrame(frame.boundary)) {
+                            error = QStringLiteral("wait for a confirmed paused frame boundary");
                         } else {
-                            system.frame_limiter.AdvanceFrame();
                             result.insert(QStringLiteral("queued"), true);
+                            result.insert(QStringLiteral("frame_boundary"),
+                                          QString::number(static_cast<qulonglong>(frame.boundary)));
                         }
                     } else {
                         error = QStringLiteral("unknown command");
