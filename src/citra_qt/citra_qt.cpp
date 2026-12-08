@@ -616,6 +616,7 @@ GMainWindow::GMainWindow(Core::System& system_)
                         result.insert(QStringLiteral("pid"),
                                       static_cast<double>(QCoreApplication::applicationPid()));
                         result.insert(QStringLiteral("active"), active);
+                        result.insert(QStringLiteral("input_pending"), system.qa_input.Pending());
                         result.insert(QStringLiteral("paused"),
                                       active && system.frame_limiter.IsFrameAdvancing());
                         result.insert(QStringLiteral("title_id"), active
@@ -658,6 +659,32 @@ GMainWindow::GMainWindow(Core::System& system_)
                         error = QStringLiteral("no active game");
                     } else if (movie.GetPlayMode() != Core::Movie::PlayMode::None) {
                         error = QStringLiteral("live controls unavailable during movie playback/recording");
+                    } else if (command == QStringLiteral("input-release")) {
+                        system.qa_input.Release();
+                    } else if (command == QStringLiteral("input")) {
+                        const int buttons = object.value(QStringLiteral("buttons")).toInt(-1);
+                        const int x = object.value(QStringLiteral("circle_x")).toInt(-1000);
+                        const int y = object.value(QStringLiteral("circle_y")).toInt(-1000);
+                        const int tx = object.value(QStringLiteral("touch_x")).toInt(-1);
+                        const int ty = object.value(QStringLiteral("touch_y")).toInt(-1);
+                        const auto touch = object.value(QStringLiteral("touch"));
+                        const int polls = object.value(QStringLiteral("polls")).toInt(-1);
+                        if (Settings::values.use_artic_base_controller.GetValue()) {
+                            error = QStringLiteral("QA input unavailable with Artic controller");
+                        } else if (buttons < 0 || buttons > 0xFFF || x < -154 || x > 154 ||
+                                   y < -154 || y > 154 || tx < 0 || tx >= 320 || ty < 0 ||
+                                   ty >= 240 || !touch.isBool() || polls < 1 ||
+                                   polls > static_cast<int>(Core::QAInput::MaxPolls)) {
+                            error = QStringLiteral("invalid input sample");
+                        } else if (!system.qa_input.Set(
+                                       {static_cast<u32>(buttons), static_cast<s16>(x),
+                                        static_cast<s16>(y), static_cast<u16>(tx),
+                                        static_cast<u16>(ty), touch.toBool()},
+                                       static_cast<u32>(polls))) {
+                            error = QStringLiteral("invalid circle position or input already pending");
+                        } else {
+                            result.insert(QStringLiteral("queued"), true);
+                        }
                     } else if (command == QStringLiteral("pause")) {
                         if (!system.frame_limiter.IsFrameAdvancing()) {
                             OnPauseGame();
