@@ -548,8 +548,8 @@ private:
     u64 title_id;
 
     std::mutex signal_mutex;
-    Signal current_signal;
-    u32 signal_param;
+    Signal current_signal{Signal::None};
+    u32 signal_param{};
 
     std::function<bool()> mic_permission_func;
     bool mic_permission_granted = false;
