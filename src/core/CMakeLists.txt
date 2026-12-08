@@ -502,6 +502,7 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     perf_stats.cpp
     perf_stats.h
     qa_input.h
+    frame_advance_control.h
     precompiled_headers.h
     savestate.cpp
     savestate.h
