@@ -63,6 +63,24 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(received[0]["command"], "pause")
         self.assertEqual(list(self.control.iterdir()), [])
 
+    def test_input_encoding(self):
+        result = azaharctl.input_payload(["A", "R", "A"], (0, 1), (319, 239), 24)
+        self.assertEqual(result["buttons"], 0x101)
+        self.assertEqual(result["circle_y"], 154)
+        self.assertTrue(result["touch"])
+        self.assertEqual(result["touch_x"], 319)
+        self.assertEqual(result["polls"], 24)
+        diag = azaharctl.input_payload([], (.70710678, .70710678), None, 1)
+        self.assertLessEqual(diag["circle_x"]**2 + diag["circle_y"]**2, 154**2)
+        self.assertFalse(diag["touch"])
+
+    def test_invalid_input(self):
+        for circle, touch, polls in [((1, 1), None, 1), ((float("nan"), 0), None, 1),
+                                     ((0, 0), (320, 0), 1), ((0, 0), None, 0),
+                                     ((0, 0), None, 7021)]:
+            with self.subTest(circle=circle, touch=touch, polls=polls), self.assertRaises(ValueError):
+                azaharctl.input_payload([], circle, touch, polls)
+
 
 if __name__ == "__main__":
     unittest.main()
