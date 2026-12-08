@@ -16,6 +16,7 @@
 #include "video_core/rasterizer_cache/framebuffer_base.h"
 #include "video_core/rasterizer_cache/sampler_params.h"
 #include "video_core/rasterizer_cache/surface_params.h"
+#include "video_core/rasterizer_cache/surface_cache_telemetry.h"
 #include "video_core/rasterizer_cache/texture_cube.h"
 
 namespace Memory {
@@ -232,6 +233,7 @@ private:
     };
 
     std::list<SentencedSurface> sentenced;
+    SurfaceCacheCounters telemetry;
     Common::SlotVector<Surface> slot_surfaces;
     Common::SlotVector<Sampler> slot_samplers;
     Common::SlotVector<Framebuffer> slot_framebuffers;
