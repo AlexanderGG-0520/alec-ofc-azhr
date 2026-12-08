@@ -31,6 +31,8 @@ public:
         permit = false;
         enabled.store(value, std::memory_order_release);
         if (!value) {
+            ++resume_epoch;
+            waiting_at_frame = false;
             condition.notify_all();
         }
     }
@@ -73,10 +75,13 @@ public:
             ++boundary;
         }
         waiting_at_frame = frame_boundary;
-        condition.wait(lock, [this] {
-            return !enabled.load(std::memory_order_relaxed) || permit;
+        const auto epoch = resume_epoch;
+        condition.wait(lock, [this, epoch] {
+            return resume_epoch != epoch || !enabled.load(std::memory_order_relaxed) || permit;
         });
-        permit = false;
+        if (resume_epoch == epoch) {
+            permit = false;
+        }
         waiting_at_frame = false;
         return true;
     }
@@ -88,6 +93,7 @@ private:
     bool permit{};
     bool waiting_at_frame{};
     u64 boundary{};
+    u64 resume_epoch{};
 };
 
 } // namespace Core
