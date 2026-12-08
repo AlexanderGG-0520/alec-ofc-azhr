@@ -164,7 +164,7 @@ credentials or raw logs. The agent should not delete run directories or mutate
 the seed. Close each run normally before starting another.
 
 For Codex CLI, use live status/telemetry for exploratory investigation and
-the CTM matrix for reproducible performance comparisons. GPU resource counters are not implemented yet. The synthetic protocol test does not validate the
+the CTM matrix for reproducible performance comparisons. GPU surface cache counters are available via the telemetry command below. The synthetic protocol test does not validate the
 C++ frontend or the real game execution.
 
 ```sh
@@ -284,3 +284,50 @@ The state ticket survives the internal shutdown/reinitialization during
 restore but is cancelled on ordinary shutdown. Frame stepping and savestate
 request correlation are covered by synthetic C++ and Python tests; real
 game restore and renderer synchronization still need local validation.
+
+## Surface cache telemetry
+
+Both live QA and CTM replay opt in with `AZAHAR_YW_QA_GPU_STATS=1`.
+Without this variable, counters are not accumulated and snapshots are not
+published per frame. The live interface reports the last published
+snapshot from the shared rasterizer cache without dereferencing GPU objects
+that might be destroyed during a state restore.
+
+```sh
+python3 tools/azaharctl.py telemetry --run "$run" --samples 30 --interval 1 --require-gpu
+```
+
+The result includes samples and `surface_cache_interval` (counter deltas,
+recycling and matching hit rates). Generation changes and counter regressions
+invalidate the interval; do not compare across a renderer restart or restore.
+The frame field is the renderer's frame counter at publication, not a guest
+instruction timestamp. The peak is for the whole renderer lifetime, not the
+requested sampling window. A zero denominator produces null, not a zero hit rate.
+
+- new_surfaces: new Surface slots from CreateSurface, excluding null/fill slots
+- recycled_surfaces: successful reuse from the sentenced list
+- custom_replacements: custom image replacements creating a new slot
+- sentenced_surfaces: enqueue events for deferred destruction
+- gc_erased_surfaces: slots removed by the garbage collector
+- pending_surfaces / peak_pending_surfaces: current / lifetime maximum list size
+- gc_passes: garbage-collection invocations
+- gc_retained_in_use / gc_retained_young: per-pass retention observations;
+  a surface can count in both and be observed on multiple passes
+- match_hits / match_misses: FindMatch results, including partial/invalid-region
+  matches; this is not a hardware texture cache hit rate
+
+Recycle hit rate = recycled / (new + recycled); match hit rate =
+hits / (hits + misses). These are logical cache events, not actual Vulkan
+allocation or OpenGL texture creation/deletion calls, VRAM bytes, GPU execution
+time, or driver cache hits. Destruction during renderer teardown is excluded.
+
+A normal shutdown logs QA_SURFACE_CACHE_V1 with the final logical cache
+snapshot. CTM reports parse and preserve it, deduplicate matching console/file
+log lines, reject multiple distinct generation summaries, and aggregate
+median counts/rates across trials. The counts include boot/warmup (unlike
+the optionally trimmed frame-time series). Compare identical workloads and
+same instrumentation; a baseline without these counters has no valid cache
+comparison. Missing telemetry is reported as null rather than zero.
+Software rendering does not have this hardware rasterizer-cache telemetry.
+No performance gain is established until the same workload is measured
+on both builds.
