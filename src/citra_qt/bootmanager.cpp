@@ -938,6 +938,10 @@ void GRenderWindow::ReleaseRenderTarget() {
 
 void GRenderWindow::CaptureScreenshot(u32 res_scale, const QString& screenshot_path) {
     auto& renderer = system.GPU().Renderer();
+    if (renderer.IsScreenshotPending()) {
+        LOG_WARNING(Frontend, "A screenshot is already in progress");
+        return;
+    }
     if (res_scale == 0) {
         res_scale = renderer.GetResolutionScaleFactor();
     }
