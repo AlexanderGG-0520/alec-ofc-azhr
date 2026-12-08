@@ -19,6 +19,7 @@
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/movie.h"
 #include "core/perf_stats.h"
+#include "core/qa_input.h"
 
 namespace Frontend {
 class EmuWindow;
@@ -305,6 +306,7 @@ public:
 
     std::unique_ptr<PerfStats> perf_stats;
     FrameLimiter frame_limiter;
+    QAInput qa_input;
 
     void SetStatus(ResultStatus new_status, const char* details = nullptr) {
         status = new_status;
