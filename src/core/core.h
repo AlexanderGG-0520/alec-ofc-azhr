@@ -20,6 +20,7 @@
 #include "core/movie.h"
 #include "core/perf_stats.h"
 #include "core/qa_input.h"
+#include "core/qa_state_request.h"
 
 namespace Frontend {
 class EmuWindow;
@@ -143,6 +144,7 @@ public:
     enum class Signal : u32 { None, Shutdown, Reset, Save, Load };
 
     bool SendSignal(Signal signal, u32 param = 0);
+    std::optional<u64> QueueQAState(bool load, u32 slot);
 
     /// Request reset of the system
     void RequestReset(const std::string& chainload = "", std::optional<u8> mem_mode = {}) {
@@ -307,6 +309,7 @@ public:
     std::unique_ptr<PerfStats> perf_stats;
     FrameLimiter frame_limiter;
     QAInput qa_input;
+    QAStateRequest qa_state;
 
     void SetStatus(ResultStatus new_status, const char* details = nullptr) {
         status = new_status;
