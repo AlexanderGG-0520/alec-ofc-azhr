@@ -214,18 +214,11 @@ double PerfStats::GetStableFrameTimeScale() const {
 }
 
 void FrameLimiter::WaitOnce() {
-    if (frame_advancing_enabled) {
-        // Frame advancing is enabled: wait on event instead of doing framelimiting
-        frame_advance_event.Wait();
-        frame_advance_event.Reset();
-    }
+    frame_control.Wait(false);
 }
 
 void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
-    if (frame_advancing_enabled) {
-        // Frame advancing is enabled: wait on event instead of doing framelimiting
-        frame_advance_event.Wait();
-        frame_advance_event.Reset();
+    if (frame_control.Wait(true)) {
         return;
     }
 
@@ -260,19 +253,15 @@ void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
 }
 
 bool FrameLimiter::IsFrameAdvancing() const {
-    return frame_advancing_enabled;
+    return frame_control.Enabled();
 }
 
 void FrameLimiter::SetFrameAdvancing(bool value) {
-    const bool was_enabled = frame_advancing_enabled.exchange(value);
-    if (was_enabled && !value) {
-        // Set the event to let emulation continue
-        frame_advance_event.Set();
-    }
+    frame_control.SetEnabled(value);
 }
 
 void FrameLimiter::AdvanceFrame() {
-    frame_advance_event.Set();
+    frame_control.Advance();
 }
 
 } // namespace Core
