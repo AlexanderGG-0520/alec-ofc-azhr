@@ -1,8 +1,11 @@
+import argparse
 import importlib.util
+import json
 from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     "yw_qa", Path(__file__).resolve().parents[1] / "yw_qa.py")
@@ -135,6 +138,51 @@ class QaTests(unittest.TestCase):
         self.assertFalse(qa.aggregate([trial(1), trial(1, {"other": "different"})])["pass"])
         zero = qa.aggregate([trial(0)])
         self.assertIsNone(qa.compare(zero, candidate)["metrics"]["p99_ms"]["delta_percent"])
+
+    def test_matrix_order_and_report(self):
+        seed = self.root / "seed"
+        seed.mkdir()
+        candidate = self.root / "candidate"
+        candidate.write_text("candidate")
+        baseline = self.root / "baseline"
+        baseline.write_text("baseline")
+        movie = self.root / "fixture.ctm"
+        movie.write_bytes((b"CTM\x1b" + struct.pack("<Q", 0x0004000000155100))
+                          .ljust(256, b"\0") + b"\0" * 7)
+        output = self.root / "matrix.json"
+        args = argparse.Namespace(profile=seed, exe=candidate, baseline_exe=baseline,
+                                  movie=movie, game="game.app", qt_platform="wayland",
+                                  discard_frames=0, repeat=2, renderers=["vulkan"],
+                                  resolutions=[1, 3], output=output, timeout=10)
+        calls = []
+        def fake_replay(options, reports):
+            calls.append((options.exe.name, options.resolution))
+            reports.append({"pass": True, "logged_settings": {"scale": options.resolution},
+                            "frame_times": {k: 10 for k in qa.METRICS},
+                            "sampled_peak_rss_kib": 100})
+            return 0
+        with patch.object(qa, "replay", fake_replay):
+            self.assertEqual(qa.matrix(args), 0)
+            self.assertEqual(calls, [("candidate", 1), ("baseline", 1),
+                                     ("baseline", 1), ("candidate", 1),
+                                     ("candidate", 3), ("baseline", 3),
+                                     ("baseline", 3), ("candidate", 3)])
+            with self.assertRaises(FileExistsError):
+                qa.matrix(args)
+        result = json.loads(output.read_text())
+        self.assertTrue(result["pass"])
+        self.assertEqual(len(result["cells"]), 2)
+        self.assertTrue(result["cells"][0]["comparison"]["comparable"])
+
+        args.output = self.root / "failed.json"
+        def failed_replay(options, reports):
+            reports.append({"pass": False})
+            return 1
+        with patch.object(qa, "replay", failed_replay):
+            self.assertEqual(qa.matrix(args), 1)
+        failed = json.loads(args.output.read_text())
+        self.assertFalse(failed["pass"])
+        self.assertEqual(len(failed["cells"]), 1)
 
 
 if __name__ == "__main__":
