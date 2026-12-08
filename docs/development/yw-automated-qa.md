@@ -114,3 +114,62 @@ improved. No automatic performance threshold has been imposed yet.
 The default matrix is 18 runs (36 with a baseline); start with one cell and
 one repetition. Each run directory is retained and modified blocks consume
 disk space. Do not run a large matrix without checking available space.
+
+## Live control for Codex CLI (Linux, experimental)
+
+Build the Qt frontend from this branch and use the Python standard-library client
+`tools/azaharctl.py`. It creates a new disk-backed reflink clone from a closed
+portable QA seed; do not supply the production profile as a seed. It refuses
+unsafe links and custom storage and disables legacy UDP RPC and the GDB stub
+in the clone. The new interface does not open a network socket.
+
+```sh
+python3 tools/azaharctl.py start \
+  --exe /absolute/path/to/build/bin/Release/azahar \
+  --profile /absolute/path/to/seed-profile \
+  --game 'sdmc/Nintendo 3DS/.../title/00040000/.../content/00000000.app' \
+  --qt-platform wayland
+```
+
+Use the actual installed game content path relative to the seed's user folder.
+The JSON response contains the generated `run_dir`. Use that directory (not
+the seed) in subsequent commands:
+
+```sh
+python3 tools/azaharctl.py status --run /absolute/path/to/azahar-qa-live-...
+python3 tools/azaharctl.py telemetry --run /absolute/path/to/azahar-qa-live-... --samples 30
+python3 tools/azaharctl.py pause --run /absolute/path/to/azahar-qa-live-...
+python3 tools/azaharctl.py advance --run /absolute/path/to/azahar-qa-live-...
+python3 tools/azaharctl.py resume --run /absolute/path/to/azahar-qa-live-...
+python3 tools/azaharctl.py quit --run /absolute/path/to/azahar-qa-live-...
+```
+
+All commands emit JSON. `advance` acknowledges a queued frame-advance request,
+not verified completion. Do not send concurrent mutations or retry a timed-out
+mutation automatically; a claimed request may still execute. `stop` stops
+the game without closing the frontend; `quit` requests graceful shutdown.
+Movie recording/playback and video dumping have restrictions on live controls.
+Modal dialogs may prevent commands from executing. Telemetry is the cached
+status-bar sample (roughly one second), not per-frame presentation timestamps.
+RSS is read from Linux procfs by the client; GPU time measures CPU-side GPU
+command processing, not measured GPU execution duration.
+
+The interface is enabled only with the explicit environment variable and
+the expected private control directory in a matching portable QA clone.
+Requests are bounded JSON files atomically published and processed on the Qt
+thread, with one command per timer tick. This is a trusted same-user QA tool,
+not an OS security sandbox; external services, arbitrary plugins, and other
+absolute paths in copied settings are not fully isolated. Keep testing offline,
+use a trusted seed and executable, and never upload private ROMs, saves,
+credentials or raw logs. The agent should not delete run directories or mutate
+the seed. Close each run normally before starting another.
+
+For Codex CLI, use live status/telemetry for exploratory investigation and
+the CTM matrix for reproducible performance comparisons. Controller injection,
+touch, screenshots, confirmed frame-step completion and GPU resource counters
+are not implemented yet. The synthetic protocol test does not validate the
+C++ frontend or the real game execution.
+
+```sh
+python3 -m unittest discover -s tools/tests -p 'test_azaharctl.py' -v
+```
