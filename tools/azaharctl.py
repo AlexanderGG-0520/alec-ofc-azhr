@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -52,7 +53,7 @@ def control_path(run):
 
 
 def call(run, command, timeout=5, fields=None):
-    if command not in COMMANDS and command != "input":
+    if command not in COMMANDS and command not in ("input", "screenshot"):
         raise ValueError("unknown command")
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be finite and positive")
@@ -63,9 +64,11 @@ def call(run, command, timeout=5, fields=None):
     staging = control / f"{request_id}.tmp"
     payload = {"protocol": 1, "id": request_id, "command": command}
     if fields is not None:
-        if command != "input" or set(fields) != {"buttons", "circle_x", "circle_y",
-                                                "touch_x", "touch_y", "touch", "polls"}:
-            raise ValueError("invalid input fields")
+        allowed = {"input": {"buttons", "circle_x", "circle_y",
+                             "touch_x", "touch_y", "touch", "polls"},
+                   "screenshot": {"screen", "scale"}}
+        if command not in allowed or set(fields) != allowed[command]:
+            raise ValueError("invalid command fields")
         payload.update(fields)
     try:
         with staging.open("x", encoding="utf-8") as stream:
@@ -89,6 +92,40 @@ def call(run, command, timeout=5, fields=None):
         staging.unlink(missing_ok=True)
         request.unlink(missing_ok=True)
         response.unlink(missing_ok=True)
+
+
+def capture(run, screen, scale, timeout):
+    if screen not in ("top", "bottom", "both") or not 1 <= scale <= 3:
+        raise ValueError("invalid capture screen or scale")
+    control = control_path(run)
+    deadline = time.monotonic() + timeout
+    result = call(run, "screenshot", timeout, {"screen": screen, "scale": scale})
+    if not result["ok"]:
+        return result
+    name = result["id"] + ".capture.png"
+    if result.get("capture") != name:
+        raise ValueError("invalid capture filename")
+    path = control / name
+    failure = control / (result["id"] + ".capture-error")
+    expected = ((320 if screen == "bottom" else 400) * scale,
+                (480 if screen == "both" else 240) * scale)
+    while time.monotonic() < deadline:
+        if failure.is_file():
+            raise RuntimeError(failure.read_text())
+        if path.is_file():
+            # QSaveFile publishes atomically; check PNG header and dimensions.
+            with path.open("rb") as stream:
+                header = stream.read(24)
+            if (len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n"
+                    or header[8:16] != b"\x00\x00\x00\rIHDR"
+                    or struct.unpack(">II", header[16:24]) != expected):
+                raise ValueError("invalid screenshot PNG or dimensions")
+            result.update({"path": str(path), "width": expected[0],
+                           "height": expected[1], "screen": screen, "scale": scale,
+                           "completed": True})
+            return result
+        time.sleep(.05)
+    raise TimeoutError("capture not completed; emulator may be paused, stalled or stopped")
 
 
 def launch(args):
@@ -169,6 +206,11 @@ def main():
     inp.add_argument("--touch", nargs=2, type=int, metavar=("X", "Y"))
     inp.add_argument("--polls", type=int, default=24)
     inp.add_argument("--timeout", type=float, default=5)
+    screenshot = sub.add_parser("screenshot", help="capture game screens to a local PNG")
+    screenshot.add_argument("--run", type=Path, required=True)
+    screenshot.add_argument("--screen", choices=["top", "bottom", "both"], default="both")
+    screenshot.add_argument("--scale", type=int, choices=range(1, 4), default=1)
+    screenshot.add_argument("--timeout", type=float, default=15)
     telemetry = sub.add_parser("telemetry", help="collect cached performance samples as JSON")
     telemetry.add_argument("--run", type=Path, required=True)
     telemetry.add_argument("--samples", type=int, default=10)
@@ -183,6 +225,8 @@ def main():
         elif args.command == "input":
             fields = input_payload(args.buttons, args.circle, args.touch, args.polls)
             result = call(args.run, "input", args.timeout, fields)
+        elif args.command == "screenshot":
+            result = capture(args.run, args.screen, args.scale, args.timeout)
         elif args.command == "telemetry":
             if args.samples < 1 or args.samples > 3600 or not math.isfinite(args.interval) or args.interval < 1:
                 raise ValueError("use 1..3600 samples and an interval of at least one second")
