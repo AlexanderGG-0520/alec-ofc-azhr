@@ -807,12 +807,16 @@ void System::RegisterImageInterface(std::shared_ptr<Frontend::ImageInterface> im
 
 void System::Shutdown(bool is_deserializing) {
     qa_input.Clear();
-    if (!is_deserializing) {
-        qa_state.Cancel();
+    {
+        std::scoped_lock lock{signal_mutex};
+        // Serialize shutdown against new QA request admission.
+        is_powered_on = false;
+        if (!is_deserializing) {
+            qa_state.Cancel();
+        }
     }
 
     // Shutdown emulation session
-    is_powered_on = false;
 #ifdef ENABLE_SCRIPTING
     // Join RPC workers while all resources they may access still exist.
     rpc_server.reset();
