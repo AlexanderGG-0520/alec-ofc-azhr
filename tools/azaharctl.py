@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Local, opt-in Azahar YW control for agents such as Codex CLI (Linux)."""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+import yw_qa
+
+COMMANDS = ("status", "pause", "resume", "advance", "stop", "quit")
+
+
+def control_path(run):
+    run = run.resolve(strict=True)
+    control = run / ".yw-qa-control"
+    info = control.lstat()
+    if (not run.name.startswith("azahar-qa-live-") or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError("not a private QA live-control directory")
+    return control
+
+
+def call(run, command, timeout=5):
+    if command not in COMMANDS:
+        raise ValueError("unknown command")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be finite and positive")
+    control = control_path(run)
+    request_id = uuid.uuid4().hex
+    request = control / f"{request_id}.request.json"
+    response = control / f"{request_id}.response.json"
+    staging = control / f"{request_id}.tmp"
+    payload = {"protocol": 1, "id": request_id, "command": command}
+    try:
+        with staging.open("x", encoding="utf-8") as stream:
+            json.dump(payload, stream)
+        os.replace(staging, request)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if response.is_file():
+                result = json.loads(response.read_text())
+                if (not isinstance(result, dict) or result.get("protocol") != 1
+                        or result.get("id") != request_id or type(result.get("ok")) is not bool):
+                    raise ValueError("invalid reply")
+                if command == "status" and result["ok"]:
+                    pid = result.get("pid")
+                    if isinstance(pid, int) and pid > 0:
+                        result["rss_kib"] = yw_qa.rss_kib(pid)
+                return result
+            time.sleep(.05)
+        raise TimeoutError("no reply; a claimed command might still execute, do not retry mutations automatically")
+    finally:
+        staging.unlink(missing_ok=True)
+        request.unlink(missing_ok=True)
+        response.unlink(missing_ok=True)
+
+
+def launch(args):
+    seed = args.profile.resolve(strict=True)
+    source = seed / "user"
+    if not source.is_dir() or source.is_symlink():
+        raise ValueError("profile must contain a real portable user directory")
+    yw_qa.check_tree(source)
+    relative = Path(args.game)
+    if relative.is_absolute() or ".." in relative.parts or not (source / relative).is_file():
+        raise ValueError("--game must be an existing path relative to profile/user")
+    exe = args.exe.resolve(strict=True)
+    if not exe.is_file() or not os.access(exe, os.X_OK):
+        raise ValueError("executable is not runnable")
+    fs = subprocess.check_output(["findmnt", "-n", "-o", "FSTYPE", "-T", str(seed.parent)],
+                                 text=True).strip()
+    if fs in ("tmpfs", "ramfs"):
+        raise ValueError("RAM-backed QA profiles are unsupported")
+    run = Path(tempfile.mkdtemp(prefix="azahar-qa-live-", dir=seed.parent))
+    print(f"QA run: {run}", file=sys.stderr, flush=True)
+    user = run / "user"
+    subprocess.run(["cp", "-a", "--reflink=always", "--", str(source), str(user)], check=True)
+    yw_qa.check_tree(user)
+    yw_qa.configure(user)
+    # Do not enable the legacy UDP memory RPC or GDB stub for live control.
+    yw_qa.set_ini_section(user / "config" / "qt-config.ini", "Debugging", {
+        "enable_rpc_server": "false", r"enable_rpc_server\default": "false",
+        "use_gdbstub": "false", r"use_gdbstub\default": "false",
+    })
+    control = run / ".yw-qa-control"
+    control.mkdir(mode=0o700)
+    env = dict(os.environ, HOME=str(run), XDG_DATA_HOME=str(run / "xdg-data"),
+               XDG_CONFIG_HOME=str(run / "xdg-config"), XDG_CACHE_HOME=str(run / "xdg-cache"),
+               QT_QPA_PLATFORM=args.qt_platform, AZAHAR_YW_QA_CONTROL=str(control))
+    # Preserve X11 auth when HOME is redirected and no explicit XAUTHORITY is set.
+    if "XAUTHORITY" not in env and (Path.home() / ".Xauthority").is_file():
+        env["XAUTHORITY"] = str(Path.home() / ".Xauthority")
+    with (run / "console.log").open("xb") as log:
+        proc = subprocess.Popen([str(exe), "--windowed", str(user / relative)], cwd=run,
+                                env=env, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        # A single status request stays pending until the frontend initializes.
+        result = call(run, "status", args.timeout)
+        if not result["ok"] or result.get("pid") != proc.pid or not result.get("active"):
+            raise RuntimeError(f"live control startup failed: {result}")
+        result["run_dir"] = str(run)
+        return result
+    except BaseException:
+        # Only signal the child we launched, never a name or PID supplied by a user.
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    start = sub.add_parser("start", help="reflink-clone a profile and launch a live instance")
+    start.add_argument("--exe", type=Path, required=True)
+    start.add_argument("--profile", type=Path, required=True)
+    start.add_argument("--game", required=True)
+    start.add_argument("--qt-platform", choices=["wayland", "xcb"], default="wayland")
+    start.add_argument("--timeout", type=float, default=120)
+    for name in COMMANDS:
+        cmd = sub.add_parser(name)
+        cmd.add_argument("--run", type=Path, required=True)
+        cmd.add_argument("--timeout", type=float, default=15 if name in ("quit", "stop") else 5)
+    telemetry = sub.add_parser("telemetry", help="collect cached performance samples as JSON")
+    telemetry.add_argument("--run", type=Path, required=True)
+    telemetry.add_argument("--samples", type=int, default=10)
+    telemetry.add_argument("--interval", type=float, default=1.0)
+    telemetry.add_argument("--timeout", type=float, default=5)
+    args = parser.parse_args()
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("timeout must be finite and positive")
+    try:
+        if args.command == "start":
+            result = launch(args)
+        elif args.command == "telemetry":
+            if args.samples < 1 or args.samples > 3600 or not math.isfinite(args.interval) or args.interval < 1:
+                raise ValueError("use 1..3600 samples and an interval of at least one second")
+            samples = []
+            for index in range(args.samples):
+                sample = call(args.run, "status", args.timeout)
+                if not sample["ok"] or not sample.get("active") or "telemetry" not in sample:
+                    raise RuntimeError("active game telemetry unavailable")
+                sample["monotonic_seconds"] = time.monotonic()
+                samples.append(sample)
+                if index + 1 < args.samples:
+                    time.sleep(args.interval)
+            result = {"ok": True, "samples": samples}
+        else:
+            result = call(args.run, args.command, args.timeout)
+        print(json.dumps(result, indent=2, allow_nan=False))
+        return 0 if result["ok"] else 1
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+        print(json.dumps({"ok": False, "error": str(error)}))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
