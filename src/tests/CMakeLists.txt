@@ -13,6 +13,7 @@ add_executable(tests
     core/core_timing.cpp
     core/hle/result.cpp
     core/rpc/savestate_packet.cpp
+    core/qa_input.cpp
     core/arm/fastinterp.cpp
     core/file_sys/path_parser.cpp
     core/file_sys/delay_generator.cpp
