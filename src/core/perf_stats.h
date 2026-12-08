@@ -179,7 +179,7 @@ private:
     Clock::duration accumulated_swap_time = Clock::duration::zero();
 
     /// Last recorded performance statistics.
-    Results last_stats;
+    Results last_stats{};
 };
 
 class FrameLimiter {
