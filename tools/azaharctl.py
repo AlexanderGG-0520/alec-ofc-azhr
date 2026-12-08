@@ -247,7 +247,8 @@ def launch(args):
     control.mkdir(mode=0o700)
     env = dict(os.environ, HOME=str(run), XDG_DATA_HOME=str(run / "xdg-data"),
                XDG_CONFIG_HOME=str(run / "xdg-config"), XDG_CACHE_HOME=str(run / "xdg-cache"),
-               QT_QPA_PLATFORM=args.qt_platform, AZAHAR_YW_QA_CONTROL=str(control))
+               QT_QPA_PLATFORM=args.qt_platform, AZAHAR_YW_QA_CONTROL=str(control),
+               AZAHAR_YW_QA_GPU_STATS="1")
     # Preserve X11 auth when HOME is redirected and no explicit XAUTHORITY is set.
     if "XAUTHORITY" not in env and (Path.home() / ".Xauthority").is_file():
         env["XAUTHORITY"] = str(Path.home() / ".Xauthority")
@@ -312,6 +313,7 @@ def main():
     telemetry.add_argument("--samples", type=int, default=10)
     telemetry.add_argument("--interval", type=float, default=1.0)
     telemetry.add_argument("--timeout", type=float, default=5)
+    telemetry.add_argument("--require-gpu", action="store_true", help="require surface cache telemetry")
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("timeout must be finite and positive")
@@ -338,10 +340,23 @@ def main():
                 if not sample["ok"] or not sample.get("active") or "telemetry" not in sample:
                     raise RuntimeError("active game telemetry unavailable")
                 sample["monotonic_seconds"] = time.monotonic()
+                if "surface_cache" in sample:
+                    sample["surface_cache"] = yw_qa.normalize_surface_cache(sample["surface_cache"])
+                elif args.require_gpu:
+                    raise RuntimeError("surface cache telemetry unavailable")
                 samples.append(sample)
                 if index + 1 < args.samples:
                     time.sleep(args.interval)
             result = {"ok": True, "samples": samples}
+            if all("surface_cache" in s for s in samples):
+                try:
+                    # Validate every transition, not only first/last.
+                    for previous, current in zip(samples, samples[1:]):
+                        yw_qa.surface_delta(previous["surface_cache"], current["surface_cache"])
+                    result["surface_cache_interval"] = yw_qa.surface_delta(
+                        samples[0]["surface_cache"], samples[-1]["surface_cache"])
+                except ValueError as error:
+                    result.update(ok=False, error=str(error))
         else:
             result = call(args.run, args.command, args.timeout)
         print(json.dumps(result, indent=2, allow_nan=False))
