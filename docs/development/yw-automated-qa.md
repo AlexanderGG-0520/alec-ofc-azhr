@@ -144,8 +144,7 @@ python3 tools/azaharctl.py resume --run /absolute/path/to/azahar-qa-live-...
 python3 tools/azaharctl.py quit --run /absolute/path/to/azahar-qa-live-...
 ```
 
-All commands emit JSON. `advance` acknowledges a queued frame-advance request,
-not verified completion. Do not send concurrent mutations or retry a timed-out
+All commands emit JSON. `advance` waits for the next confirmed paused frame boundary. Do not send concurrent mutations or retry a timed-out
 mutation automatically; a claimed request may still execute. `stop` stops
 the game without closing the frontend; `quit` requests graceful shutdown.
 Movie recording/playback and video dumping have restrictions on live controls.
@@ -165,8 +164,7 @@ credentials or raw logs. The agent should not delete run directories or mutate
 the seed. Close each run normally before starting another.
 
 For Codex CLI, use live status/telemetry for exploratory investigation and
-the CTM matrix for reproducible performance comparisons. Confirmed frame-step completion and GPU resource counters
-are not implemented yet. The synthetic protocol test does not validate the
+the CTM matrix for reproducible performance comparisons. GPU resource counters are not implemented yet. The synthetic protocol test does not validate the
 C++ frontend or the real game execution.
 
 ```sh
@@ -246,3 +244,43 @@ The renderer keeps its screenshot pending flag set until the callback returns;
 the ordinary Qt capture path now also checks that flag before replacing its
 image buffer. Live captures retain their image buffer through a shared
 callback and do not access Qt frontend widgets from the rendering thread.
+
+## Confirmed frame steps and savestates
+
+```sh
+python3 tools/azaharctl.py pause --run "$run"
+python3 tools/azaharctl.py advance --run "$run" --frames 10 --timeout 30
+python3 tools/azaharctl.py resume --run "$run"
+python3 tools/azaharctl.py state-save --run "$run" --slot 1
+python3 tools/azaharctl.py state-load --run "$run" --slot 1
+python3 tools/azaharctl.py pause --run "$run"
+```
+
+`pause` waits for a confirmed paused renderer frame boundary.
+`advance` accepts 1..300 steps and verifies the next boundary for each step.
+The boundary counter is host-side and counts paused renderer boundaries, not
+game-produced frames, total emulated frames or instructions. Auxiliary
+startup/savestate waits do not increment it. It is not a guarantee of an
+exact guest instruction or presentation timestamp. Do not combine manual UI
+controls with these commands. Timeout is not cancellation.
+
+State operations accept slots 1..10 (slot 0 is excluded), require running
+emulation, no pending input/capture and an offline supported application.
+They run on the emulation thread after async kernel operations settle, with a
+five-second safe-point wait limit. The CLI waits for the exact request ID
+to report completion or failure; a successful reply does not mean the game
+remained paused at the saved state. Resume before saving/loading and pause
+afterward if needed. Exact paused-state restore is not supported yet.
+Saving can overwrite the specified slot in the disposable clone. A savestate
+does not roll back external filesystem/save changes; keep the seed untouched
+and use fresh clones for tests that modify guest storage. Use the same
+compatible build and settings. A failed deserialization may require a fresh
+run; do not automatically retry. The existing frontend may display an error
+dialog after load failure. Do not interrupt a state write or run concurrent
+mutations. Savestates can require substantial RAM and disk space.
+
+State completion is tracked independently of the guest serialized data.
+The state ticket survives the internal shutdown/reinitialization during
+restore but is cancelled on ordinary shutdown. Frame stepping and savestate
+request correlation are covered by synthetic C++ and Python tests; real
+game restore and renderer synchronization still need local validation.
