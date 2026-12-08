@@ -146,6 +146,76 @@ def rss_kib(pid):
         return 0
 
 
+SURFACE_COUNTERS = ("new_surfaces", "recycled_surfaces", "custom_replacements",
+                    "sentenced_surfaces", "gc_erased_surfaces", "pending_surfaces",
+                    "peak_pending_surfaces", "gc_passes", "gc_retained_in_use",
+                    "gc_retained_young", "match_hits", "match_misses")
+SURFACE_FIELDS = ("generation", "frame") + SURFACE_COUNTERS
+SURFACE_CUMULATIVE = tuple(k for k in SURFACE_COUNTERS
+                           if k not in ("pending_surfaces", "peak_pending_surfaces"))
+
+
+def normalize_surface_cache(sample):
+    if not isinstance(sample, dict) or set(sample) != set(SURFACE_FIELDS):
+        raise ValueError("invalid surface cache snapshot fields")
+    result = {}
+    for key in SURFACE_FIELDS:
+        value = sample[key]
+        if type(value) is int:
+            number = value
+        elif isinstance(value, str) and re.fullmatch(r"[0-9]+", value):
+            number = int(value)
+        else:
+            raise ValueError(f"invalid surface cache counter: {key}")
+        if not 0 <= number <= 2**64 - 1:
+            raise ValueError(f"surface cache counter out of range: {key}")
+        result[key] = number
+    if (result["generation"] == 0 or
+            result["peak_pending_surfaces"] < result["pending_surfaces"]):
+        raise ValueError("invalid surface cache generation or pending count")
+    return result
+
+
+def surface_rates(counters):
+    created = counters["new_surfaces"] + counters["recycled_surfaces"]
+    matched = counters["match_hits"] + counters["match_misses"]
+    return {"recycle_hit_rate": counters["recycled_surfaces"] / created if created else None,
+            "match_hit_rate": counters["match_hits"] / matched if matched else None}
+
+
+def surface_delta(first, last):
+    first, last = normalize_surface_cache(first), normalize_surface_cache(last)
+    if first["generation"] != last["generation"] or last["frame"] < first["frame"]:
+        raise ValueError("surface cache generation changed or frame counter regressed")
+    delta = {k: last[k] - first[k] for k in SURFACE_CUMULATIVE}
+    if any(v < 0 for v in delta.values()):
+        raise ValueError("surface cache counters regressed")
+    return {"generation": last["generation"], "renderer_frames": last["frame"] - first["frame"],
+            "delta": delta, "pending_start": first["pending_surfaces"],
+            "pending_end": last["pending_surfaces"],
+            "lifetime_peak_pending": last["peak_pending_surfaces"], **surface_rates(delta)}
+
+
+def parse_surface_cache(logs):
+    marker = "QA_SURFACE_CACHE_V1 "
+    summaries = []
+    for line in logs.splitlines():
+        if marker not in line:
+            continue
+        payload = line.split(marker, 1)[1].strip()
+        pairs = payload.split()
+        if len(pairs) != len(SURFACE_FIELDS):
+            raise ValueError("invalid surface cache log summary")
+        entries = dict(part.split("=", 1) for part in pairs)
+        sample = normalize_surface_cache(entries)
+        if sample not in summaries:
+            summaries.append(sample)
+    # A reset/restore changes the renderer generation; don't silently mix workloads.
+    if len(summaries) > 1:
+        raise ValueError("multiple surface cache generations in one replay")
+    return summaries[0] if summaries else None
+
+
 def replay(args, reports=None):
     seed = args.profile.resolve(strict=True)
     source = seed / "user"
@@ -182,7 +252,7 @@ def replay(args, reports=None):
     log_dir.mkdir()
     env = dict(os.environ, HOME=str(run), XDG_DATA_HOME=str(run / "xdg-data"),
                XDG_CONFIG_HOME=str(run / "xdg-config"), XDG_CACHE_HOME=str(run / "xdg-cache"),
-               QT_QPA_PLATFORM=args.qt_platform)
+               QT_QPA_PLATFORM=args.qt_platform, AZAHAR_YW_QA_GPU_STATS="1")
     cmd = [str(exe), "--qa-exit-after-movie", "--movie-play", str(fixture),
            "--windowed", str(user / game_relative)]
     peak = 0
@@ -223,6 +293,9 @@ def replay(args, reports=None):
         verify_settings(report, args.renderer, args.resolution)
         if len(csvs) != 1:
             raise ValueError(f"expected one new frame-time CSV, got {len(csvs)}")
+        report["surface_cache"] = parse_surface_cache(logs)
+        if report["surface_cache"] is not None:
+            report["surface_cache_rates"] = surface_rates(report["surface_cache"])
         report["frame_times"] = summarize(csvs[0], args.discard_frames)
         report["csv"] = str(csvs[0].relative_to(run))
         report["pass"] = (not timed_out and proc.returncode == 0 and report["movie_completed"]
