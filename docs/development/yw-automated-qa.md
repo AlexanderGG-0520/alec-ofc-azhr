@@ -165,11 +165,51 @@ credentials or raw logs. The agent should not delete run directories or mutate
 the seed. Close each run normally before starting another.
 
 For Codex CLI, use live status/telemetry for exploratory investigation and
-the CTM matrix for reproducible performance comparisons. Controller injection,
-touch, screenshots, confirmed frame-step completion and GPU resource counters
+the CTM matrix for reproducible performance comparisons. Screenshots, confirmed frame-step completion and GPU resource counters
 are not implemented yet. The synthetic protocol test does not validate the
 C++ frontend or the real game execution.
 
 ```sh
 python3 -m unittest discover -s tools/tests -p 'test_azaharctl.py' -v
+```
+
+## Live pad and touch input
+
+The live instance supports A/B/X/Y, L/R, Start/Select, D-pad, circle pad and
+bottom-screen touch. Inputs replace the ordinary HID pad/touch sample for a
+bounded number of guest HID polls (234 per emulated second), then emit a
+neutral sample and return to ordinary input. They do not depend on host
+window focus or Wayland input injection.
+
+```sh
+python3 tools/azaharctl.py input --run "$run" --buttons A --polls 24
+python3 tools/azaharctl.py input --run "$run" --circle 0 1 --polls 234
+python3 tools/azaharctl.py input --run "$run" --buttons B --circle 1 0 --polls 117
+python3 tools/azaharctl.py input --run "$run" --touch 160 120 --polls 24
+python3 tools/azaharctl.py input-release --run "$run"
+python3 tools/azaharctl.py status --run "$run"
+```
+
+Here `run` is the live instance path returned by `start`. Each input
+command specifies a full pad/touch sample, not an incremental change.
+Circle coordinates are normalized, within the unit circle, positive X right,
+positive Y up. Touch coordinates are integers X=0..319, Y=0..239.
+Duration is 1..7020 HID polls (at most 30 emulated seconds), not display frames
+or wall-clock milliseconds. An input request can be queued while paused;
+it will be consumed when emulation advances. The reply acknowledges acceptance
+only. Wait for `input_pending=false` in status before sending the next sample;
+if emulation is paused or stalled the sample may remain pending. Do not
+automatically retry timed-out mutations. `input-release` cancels the pending
+sample and schedules a neutral sample for the next HID update.
+
+The override is host-only and cleared during system shutdown/state reload.
+It is not available during movie playback/recording or Artic controller use.
+Motion sensors, C-stick and ZL/ZR are not implemented. Do not use simultaneous
+physical input while testing. Use CTM for replayable fixed workloads;
+live input is intended for exploratory offline QA.
+
+Synthetic tests:
+```sh
+python3 -m unittest discover -s tools/tests -p 'test_azaharctl.py' -v
+ctest --test-dir build --output-on-failure
 ```
