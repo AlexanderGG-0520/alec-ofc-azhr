@@ -184,6 +184,57 @@ class QaTests(unittest.TestCase):
         self.assertFalse(failed["pass"])
         self.assertEqual(len(failed["cells"]), 1)
 
+    def surface_sample(self, **overrides):
+        sample = dict.fromkeys(qa.SURFACE_FIELDS, 0)
+        sample.update(generation=1, frame=100, new_surfaces=10, recycled_surfaces=5,
+                      sentenced_surfaces=12, gc_erased_surfaces=4, pending_surfaces=3,
+                      peak_pending_surfaces=6, match_hits=90, match_misses=10)
+        sample.update(overrides)
+        return sample
+
+    def test_surface_delta(self):
+        first = self.surface_sample()
+        last = self.surface_sample(frame=160, new_surfaces=12, recycled_surfaces=13,
+                                   match_hits=108, match_misses=12, pending_surfaces=4)
+        result = qa.surface_delta(first, last)
+        self.assertEqual(result["renderer_frames"], 60)
+        self.assertEqual(result["delta"]["new_surfaces"], 2)
+        self.assertEqual(result["delta"]["recycled_surfaces"], 8)
+        self.assertAlmostEqual(result["recycle_hit_rate"], .8)
+        self.assertAlmostEqual(result["match_hit_rate"], .9)
+        self.assertEqual(result["pending_end"], 4)
+        self.assertIsNone(qa.surface_delta(first, first)["recycle_hit_rate"])
+        with self.assertRaises(ValueError):
+            qa.surface_delta(first, self.surface_sample(generation=2))
+        with self.assertRaises(ValueError):
+            qa.surface_delta(first, self.surface_sample(new_surfaces=9))
+
+    def test_surface_summary(self):
+        sample = self.surface_sample()
+        line = "log QA_SURFACE_CACHE_V1 " + " ".join(f"{k}={v}" for k, v in sample.items())
+        self.assertEqual(qa.parse_surface_cache(line + "\n" + line), sample)
+        self.assertIsNone(qa.parse_surface_cache("unrelated log"))
+        with self.assertRaises(ValueError):
+            qa.parse_surface_cache(line + "\n" + line.replace("generation=1", "generation=2"))
+        with self.assertRaises(ValueError):
+            qa.parse_surface_cache(line.replace("new_surfaces=10", "new_surfaces=-1"))
+        with self.assertRaises(ValueError):
+            qa.normalize_surface_cache(self.surface_sample(peak_pending_surfaces=2))
+
+    def test_surface_matrix_aggregate(self):
+        def trial(sample):
+            return {"pass": True, "logged_settings": {}, "surface_cache": sample,
+                    "frame_times": dict.fromkeys(qa.METRICS, 1),
+                    "sampled_peak_rss_kib": 100}
+        baseline = qa.aggregate([trial(self.surface_sample())])
+        candidate = qa.aggregate([trial(self.surface_sample(new_surfaces=5, recycled_surfaces=10))])
+        result = qa.compare(baseline, candidate)["surface_cache_comparison"]
+        self.assertTrue(result["comparable"])
+        self.assertEqual(result["delta"]["new_surfaces"], -5)
+        self.assertAlmostEqual(result["candidate_rates"]["recycle_hit_rate"], 2/3)
+        missing = qa.aggregate([trial(None)])
+        self.assertFalse(qa.compare(missing, candidate)["surface_cache_comparison"]["comparable"])
+
 
 if __name__ == "__main__":
     unittest.main()
