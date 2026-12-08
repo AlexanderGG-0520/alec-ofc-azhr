@@ -1,4 +1,7 @@
-# Local replay QA (Linux, Phase 1.5)
+# Local replay QA (Linux)
+
+For Codex CLI instructions and the local smoke-test sequence, see
+[the agent runbook](yw-codex-qa.md) and [AGENTS.md](../../AGENTS.md).
 
 This opt-in tool reuses the emulator's CTM (TAS movie) input recording and playback.
 It is a smoke/performance runner, not a gameplay oracle. ROMs, save data, CTMs and
@@ -68,9 +71,8 @@ existing CSV records **system frame processing duration in milliseconds excludin
 frame-limiter wait**, not host presentation intervals or game FPS. Percentiles
 and slow processing-frame counts must not be interpreted as display FPS or
 visible stutters. RSS is sampled at 250 ms, not an exact peak or PSS. VRAM,
-presentation timing, surface recycling counters and screenshot assertions are
-follow-up work. Use the same
-recording and initial profile for repeated comparisons; report cold/warm cache
+presentation timing and screenshot assertions are follow-up work. Logical
+surface cache counters are available below. Use the same recording and initial profile for repeated comparisons; report cold/warm cache
 conditions separately. No ROM or save data belongs in CI.
 
 ## Renderer/resolution matrix
