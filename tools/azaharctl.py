@@ -53,7 +53,7 @@ def control_path(run):
 
 
 def call(run, command, timeout=5, fields=None):
-    if command not in COMMANDS and command not in ("input", "screenshot"):
+    if command not in COMMANDS and command not in ("input", "screenshot", "state-save", "state-load"):
         raise ValueError("unknown command")
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be finite and positive")
@@ -66,7 +66,8 @@ def call(run, command, timeout=5, fields=None):
     if fields is not None:
         allowed = {"input": {"buttons", "circle_x", "circle_y",
                              "touch_x", "touch_y", "touch", "polls"},
-                   "screenshot": {"screen", "scale"}}
+                   "screenshot": {"screen", "scale"},
+                   "state-save": {"slot"}, "state-load": {"slot"}}
         if command not in allowed or set(fields) != allowed[command]:
             raise ValueError("invalid command fields")
         payload.update(fields)
@@ -92,6 +93,93 @@ def call(run, command, timeout=5, fields=None):
         staging.unlink(missing_ok=True)
         request.unlink(missing_ok=True)
         response.unlink(missing_ok=True)
+
+
+def wait_status(run, deadline, predicate):
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        status = call(run, "status", min(remaining, 5))
+        if not status["ok"]:
+            return status
+        result = predicate(status)
+        if result is not None:
+            return result
+        time.sleep(.05)
+    raise TimeoutError("completion not confirmed; inspect status, do not retry mutations automatically")
+
+
+def wait_frame(run, deadline, expected=None):
+    def check(status):
+        if not status.get("active") or not status.get("paused"):
+            raise RuntimeError("emulation stopped or resumed before frame completion")
+        boundary = int(status["frame_boundary"])
+        if expected is not None and boundary > expected:
+            raise RuntimeError("frame boundary overshot; avoid concurrent control")
+        if status.get("frame_waiting") and (expected is None or boundary == expected):
+            return status
+        return None
+    return wait_status(run, deadline, check)
+
+
+def pause(run, timeout):
+    deadline = time.monotonic() + timeout
+    result = call(run, "pause", timeout)
+    if not result["ok"]:
+        return result
+    status = wait_frame(run, deadline)
+    if not status["ok"]:
+        return status
+    return dict(result, completed=True, frame_boundary=status["frame_boundary"])
+
+
+def advance(run, frames, timeout):
+    if not 1 <= frames <= 300:
+        raise ValueError("frames must be in 1..300")
+    deadline = time.monotonic() + timeout
+    result = wait_frame(run, deadline)
+    if not result["ok"]:
+        return result
+    first = int(result["frame_boundary"])
+    for index in range(frames):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("frame-step deadline exceeded")
+        result = call(run, "advance", min(remaining, 5))
+        if not result["ok"]:
+            return dict(result, frames_completed=index)
+        if int(result["frame_boundary"]) != first + index:
+            raise RuntimeError("frame boundary changed unexpectedly; avoid concurrent control")
+        status = wait_frame(run, deadline, first + index + 1)
+        if not status["ok"]:
+            return status
+    return dict(result, completed=True, frames_completed=frames,
+                frame_boundary=status["frame_boundary"])
+
+
+def state_operation(run, command, slot, timeout):
+    if command not in ("state-save", "state-load") or not 1 <= slot <= 10:
+        raise ValueError("invalid state operation or slot")
+    deadline = time.monotonic() + timeout
+    result = call(run, command, min(timeout, 5), {"slot": slot})
+    if not result["ok"]:
+        return result
+    ticket = result["state_id"]
+
+    def check(status):
+        state = status["state_request"]
+        if state["id"] != ticket:
+            raise RuntimeError("savestate request superseded; avoid concurrent control")
+        if state["phase"] == "failed":
+            return dict(result, ok=False, completed=False, error=state["error"])
+        if state["phase"] == "completed":
+            return dict(result, completed=True, slot=slot)
+        if not status.get("active"):
+            raise RuntimeError("emulation stopped before state operation completed")
+        return None
+
+    return wait_status(run, deadline, check)
 
 
 def capture(run, screen, scale, timeout):
@@ -198,7 +286,15 @@ def main():
     for name in COMMANDS:
         cmd = sub.add_parser(name)
         cmd.add_argument("--run", type=Path, required=True)
-        cmd.add_argument("--timeout", type=float, default=15 if name in ("quit", "stop") else 5)
+        cmd.add_argument("--timeout", type=float, default=30 if name == "advance" else
+                         15 if name in ("quit", "stop") else 5)
+        if name == "advance":
+            cmd.add_argument("--frames", type=int, default=1)
+    for name in ("state-save", "state-load"):
+        cmd = sub.add_parser(name, help="perform a savestate operation and wait for completion")
+        cmd.add_argument("--run", type=Path, required=True)
+        cmd.add_argument("--slot", type=int, choices=range(1, 11), required=True)
+        cmd.add_argument("--timeout", type=float, default=120)
     inp = sub.add_parser("input", help="queue a bounded pad/touch sample")
     inp.add_argument("--run", type=Path, required=True)
     inp.add_argument("--buttons", nargs="+", choices=BUTTONS, default=[])
@@ -227,6 +323,12 @@ def main():
             result = call(args.run, "input", args.timeout, fields)
         elif args.command == "screenshot":
             result = capture(args.run, args.screen, args.scale, args.timeout)
+        elif args.command == "pause":
+            result = pause(args.run, args.timeout)
+        elif args.command == "advance":
+            result = advance(args.run, args.frames, args.timeout)
+        elif args.command in ("state-save", "state-load"):
+            result = state_operation(args.run, args.command, args.slot, args.timeout)
         elif args.command == "telemetry":
             if args.samples < 1 or args.samples > 3600 or not math.isfinite(args.interval) or args.interval < 1:
                 raise ValueError("use 1..3600 samples and an interval of at least one second")
