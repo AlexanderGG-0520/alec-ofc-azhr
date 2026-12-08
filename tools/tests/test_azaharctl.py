@@ -125,6 +125,49 @@ class ControlTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "PNG capture failed"):
                 azaharctl.capture(self.run, "both", 1, 1)
 
+    def test_confirmed_frame_step(self):
+        def status(boundary, waiting=True):
+            return {"ok": True, "active": True, "paused": True,
+                    "frame_waiting": waiting, "frame_boundary": str(boundary)}
+        replies = [status(4), {"ok": True, "frame_boundary": "4"},
+                   status(4, False), status(5),
+                   {"ok": True, "frame_boundary": "5"}, status(6)]
+        with patch.object(azaharctl, "call", side_effect=replies):
+            result = azaharctl.advance(self.run, 2, 2)
+        self.assertTrue(result["completed"])
+        self.assertEqual(result["frames_completed"], 2)
+        self.assertEqual(result["frame_boundary"], "6")
+
+    def test_frame_overshoot_is_not_success(self):
+        replies = [{"ok": True, "active": True, "paused": True,
+                    "frame_waiting": True, "frame_boundary": "4"},
+                   {"ok": True, "frame_boundary": "4"},
+                   {"ok": True, "active": True, "paused": True,
+                    "frame_waiting": True, "frame_boundary": "6"}]
+        with patch.object(azaharctl, "call", side_effect=replies):
+            with self.assertRaisesRegex(RuntimeError, "overshot"):
+                azaharctl.advance(self.run, 1, 2)
+
+    def test_state_completion_and_failure(self):
+        for phase in ("completed", "failed"):
+            replies = [{"ok": True, "state_id": "42"},
+                       {"ok": True, "active": True,
+                        "state_request": {"id": "42", "phase": "pending"}},
+                       {"ok": True, "active": True,
+                        "state_request": {"id": "42", "phase": phase, "error": "test error"}}]
+            with patch.object(azaharctl, "call", side_effect=replies):
+                result = azaharctl.state_operation(self.run, "state-save", 1, 2)
+            self.assertEqual(result["completed"], phase == "completed")
+            self.assertEqual(result["ok"], phase == "completed")
+
+    def test_state_superseded(self):
+        replies = [{"ok": True, "state_id": "42"},
+                   {"ok": True, "active": True,
+                    "state_request": {"id": "43", "phase": "completed"}}]
+        with patch.object(azaharctl, "call", side_effect=replies):
+            with self.assertRaisesRegex(RuntimeError, "superseded"):
+                azaharctl.state_operation(self.run, "state-load", 1, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
