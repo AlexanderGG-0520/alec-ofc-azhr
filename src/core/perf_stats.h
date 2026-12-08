@@ -12,6 +12,7 @@
 #include "common/bit_field.h"
 #include "common/common_types.h"
 #include "common/thread.h"
+#include "core/frame_advance_control.h"
 
 namespace Core {
 
@@ -197,6 +198,8 @@ public:
     void SetFrameAdvancing(bool value);
     void AdvanceFrame();
     void WaitOnce();
+    FrameAdvanceControl::Snapshot GetFrameAdvanceState() const { return frame_control.GetSnapshot(); }
+    bool TryAdvanceAtFrame(u64 expected) { return frame_control.TryAdvanceAtFrame(expected); }
 
 private:
     /// Emulated system time (in microseconds) at the last limiter invocation
@@ -208,10 +211,7 @@ private:
     std::chrono::microseconds frame_limiting_delta_err{0};
 
     /// Whether to use frame advancing (i.e. frame by frame)
-    std::atomic_bool frame_advancing_enabled;
-
-    /// Event to advance the frame when frame advancing is enabled
-    Common::Event frame_advance_event;
+    FrameAdvanceControl frame_control;
 };
 
 } // namespace Core
