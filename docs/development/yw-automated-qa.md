@@ -1,0 +1,74 @@
+# Local replay QA (Linux, Phase 1.5)
+
+This opt-in tool reuses the emulator's CTM (TAS movie) input recording and playback.
+It is a smoke/performance runner, not a gameplay oracle. ROMs, save data, CTMs and
+raw logs must remain local.
+
+## Prerequisites
+
+- A build from this branch with Qt enabled and the `--qa-exit-after-movie` option.
+- A complete portable profile (a directory containing `user/config/qt-config.ini`),
+  with custom NAND/SDMC storage disabled. Close all emulators using the profile.
+- A reflink-capable disk filesystem with free space for changes. The runner refuses
+  tmpfs/ramfs and never falls back to a full profile copy.
+- A trusted local CTM recorded from the same initial save, game version, emulation
+  settings and firmware. Use offline scenarios; this runner is not a network sandbox.
+- Python 3.10+ and Linux coreutils/util-linux.
+
+## Record once
+
+Make a separate reflink clone of the seed profile for recording, leaving the seed
+unchanged. From that clone's working directory, launch the executable with
+`--movie-record /absolute/path/scenario.ctm /absolute/path/to/cloned/game.app`.
+Play a representative offline scenario, then stop emulation and acknowledge the
+movie-saved dialog. The recording must start with the same initial profile used for
+replays. CTM files are input recordings, not video files or save-state snapshots.
+The game path is the actual executable game content (not a CIA archive or TMD).
+When using installed games, determine the content path from the game's local data.
+
+## Replay
+
+```sh
+python3 tools/yw_qa.py replay \
+  --exe /absolute/path/to/build/bin/Release/azahar \
+  --profile /absolute/path/to/seed-profile \
+  --movie /absolute/path/to/scenario.ctm \
+  --game 'sdmc/Nintendo 3DS/.../title/00040000/.../content/00000000.app' \
+  --qt-platform wayland \
+  --timeout 300
+```
+
+Replace the illustrative game path with the actual path relative to the seed's
+`user` directory. Choose the renderer and resolution in the seed settings before
+recording/replay; per-game overrides can take precedence. Run again with
+`--qt-platform xcb` to test XWayland. The script clones the seed before every
+execution using `cp -a --reflink=always` and rejects links outside the profile.
+It leaves each run directory alongside the seed so reports can be inspected;
+after verifying the seed and backups, remove only disposable run directories
+when no longer needed.
+
+The frontend pauses when playback finishes and schedules shutdown after the
+blocking movie callback returns, allowing the frame-time CSV to be written.
+Normal interactive playback retains its completion dialog. A passing replay
+requires exit code zero, a fresh title-matched CSV, the playback completion log
+marker, and no reported input-type desynchronization. Configure logging to
+include Movie INFO messages. This does not prove that every in-game action or
+pixel was correct: CTM playback can desynchronize without an explicit error,
+especially across revisions. Confirm the first recording/replay manually.
+
+## Analyze
+
+```sh
+python3 tools/yw_qa.py analyze /path/to/frametimes.csv --discard-frames 120
+python3 -m unittest discover -s tools/tests -p 'test_yw_qa.py'
+```
+
+Each run emits JSON, an emulator log, console log, and the original CSV. The
+existing CSV records **system frame processing duration in milliseconds excluding
+frame-limiter wait**, not host presentation intervals or game FPS. Percentiles
+and slow processing-frame counts must not be interpreted as display FPS or
+visible stutters. RSS is sampled at 250 ms, not an exact peak or PSS. VRAM,
+presentation timing, surface recycling counters, screenshot assertions, automatic
+renderer matrix and baseline comparison are follow-up work. Use the same
+recording and initial profile for repeated comparisons; report cold/warm cache
+conditions separately. No ROM or save data belongs in CI.
