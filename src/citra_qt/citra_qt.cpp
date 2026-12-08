@@ -15,6 +15,9 @@
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
 #include <QSettings>
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
@@ -544,6 +547,159 @@ GMainWindow::GMainWindow(Core::System& system_)
     if (!game_path.isEmpty()) {
         BootGame(game_path);
     }
+
+#ifdef __linux__
+    // Opt-in, local-only QA control. No changes to the legacy UDP memory RPC.
+    const QString qa_dir = qEnvironmentVariable("AZAHAR_YW_QA_CONTROL");
+    if (!qa_dir.isEmpty()) {
+        const QString root = QDir::current().canonicalPath();
+        const QString expected = root + QStringLiteral("/.yw-qa-control");
+        const QFileInfo control(qa_dir);
+        const QFileInfo user(root + QStringLiteral("/user"));
+        const auto unsafe_permissions = QFileDevice::ReadGroup | QFileDevice::WriteGroup |
+                                        QFileDevice::ExeGroup | QFileDevice::ReadOther |
+                                        QFileDevice::WriteOther | QFileDevice::ExeOther;
+        const auto is_isolated = [root] {
+            return QFileInfo(QString::fromStdString(
+                       FileUtil::GetUserPath(FileUtil::UserPath::UserDir))).canonicalFilePath() ==
+                       root + QStringLiteral("/user") &&
+                   !Settings::values.use_custom_storage.GetValue();
+        };
+        if (!QFileInfo(root).fileName().startsWith(QStringLiteral("azahar-qa-live-")) ||
+            qa_dir != expected || control.canonicalFilePath() != expected ||
+            !control.isDir() || control.isSymLink() || (control.permissions() & unsafe_permissions) ||
+            !user.isDir() || user.isSymLink() || !is_isolated()) {
+            LOG_ERROR(Frontend, "Refusing QA control outside an isolated portable profile");
+        } else {
+            auto* timer = new QTimer(this);
+            timer->setInterval(100);
+            connect(timer, &QTimer::timeout, this, [this, timer, qa_dir, is_isolated] {
+                const QDir dir(qa_dir);
+                static const QRegularExpression valid_name(
+                    QStringLiteral("^[a-f0-9]{32}\\.request\\.json$"));
+                const auto requests = dir.entryList({QStringLiteral("*.request.json")},
+                                                    QDir::Files | QDir::NoSymLinks, QDir::Name);
+                for (const QString& name : requests) {
+                    if (!valid_name.match(name).hasMatch()) {
+                        continue;
+                    }
+                    const QString id = name.left(32);
+                    const QString request_path = dir.filePath(name);
+                    const QString claimed = dir.filePath(id + QStringLiteral(".claimed"));
+                    if (!QFile::rename(request_path, claimed)) {
+                        continue;
+                    }
+                    // Avoid reentering a command if a Qt operation spins a nested event loop.
+                    timer->stop();
+                    QFile request(claimed);
+                    QJsonObject result{{QStringLiteral("protocol"), 1},
+                                       {QStringLiteral("id"), id},
+                                       {QStringLiteral("ok"), false}};
+                    QString error;
+                    bool quit = false;
+                    QJsonParseError parse_error{};
+                    QJsonDocument document;
+                    if (request.open(QIODevice::ReadOnly) && request.size() <= 4096) {
+                        document = QJsonDocument::fromJson(request.read(4097), &parse_error);
+                    }
+                    request.close();
+                    const auto object = document.object();
+                    const QString command = object.value(QStringLiteral("command")).toString();
+                    const bool active = emulation_running && emu_thread;
+                    if (!document.isObject() || parse_error.error != QJsonParseError::NoError ||
+                        object.value(QStringLiteral("protocol")).toInt(-1) != 1 ||
+                        object.value(QStringLiteral("id")).toString() != id) {
+                        error = QStringLiteral("invalid request");
+                    } else if (!is_isolated()) {
+                        error = QStringLiteral("profile isolation no longer valid");
+                    } else if (command == QStringLiteral("status")) {
+                        result.insert(QStringLiteral("pid"),
+                                      static_cast<double>(QCoreApplication::applicationPid()));
+                        result.insert(QStringLiteral("active"), active);
+                        result.insert(QStringLiteral("paused"),
+                                      active && system.frame_limiter.IsFrameAdvancing());
+                        result.insert(QStringLiteral("title_id"), active
+                            ? QString::fromStdString(fmt::format("{:016X}", game_title_id))
+                            : QString{});
+                        result.insert(QStringLiteral("renderer"),
+                                      static_cast<int>(Settings::values.graphics_api.GetValue()));
+                        result.insert(QStringLiteral("resolution"),
+                                      static_cast<int>(Settings::values.resolution_factor.GetValue()));
+                        if (active && system.IsPoweredOn()) {
+                            // Read the cached UI sample without resetting performance counters.
+                            const auto stats = system.GetLastPerfStats();
+                            result.insert(QStringLiteral("telemetry"), QJsonObject{
+                                {QStringLiteral("system_fps"), stats.system_fps},
+                                {QStringLiteral("game_fps"), stats.game_fps},
+                                {QStringLiteral("emulation_speed"), stats.emulation_speed},
+                                {QStringLiteral("system_processing_ms"), stats.time_vblank_interval * 1000},
+                                {QStringLiteral("hle_svc_ms"), stats.time_hle_svc * 1000},
+                                {QStringLiteral("hle_ipc_ms"), stats.time_hle_ipc * 1000},
+                                {QStringLiteral("gpu_processing_ms"), stats.time_gpu * 1000},
+                                {QStringLiteral("swap_ms"), stats.time_swap * 1000}});
+                        }
+                    } else if (QApplication::activeModalWidget() || bundle_operation_running ||
+                               game_shutdown_delayed) {
+                        error = QStringLiteral("frontend busy");
+                    } else if (command == QStringLiteral("quit") ||
+                               command == QStringLiteral("stop")) {
+                        if (movie.GetPlayMode() != Core::Movie::PlayMode::None) {
+                            error = QStringLiteral("close movie manually before stopping");
+                        } else if (active && system.GetVideoDumper() &&
+                                   system.GetVideoDumper()->IsDumping()) {
+                            error = QStringLiteral("video dumping active");
+                        } else {
+                            if (active) {
+                                OnStopGame();
+                            }
+                            quit = command == QStringLiteral("quit");
+                        }
+                    } else if (!active || !system.IsPoweredOn()) {
+                        error = QStringLiteral("no active game");
+                    } else if (movie.GetPlayMode() != Core::Movie::PlayMode::None) {
+                        error = QStringLiteral("live controls unavailable during movie playback/recording");
+                    } else if (command == QStringLiteral("pause")) {
+                        if (!system.frame_limiter.IsFrameAdvancing()) {
+                            OnPauseGame();
+                        }
+                    } else if (command == QStringLiteral("resume")) {
+                        if (system.frame_limiter.IsFrameAdvancing()) {
+                            OnResumeGame(false);
+                        }
+                    } else if (command == QStringLiteral("advance")) {
+                        if (!system.frame_limiter.IsFrameAdvancing()) {
+                            error = QStringLiteral("pause before advancing a frame");
+                        } else {
+                            system.frame_limiter.AdvanceFrame();
+                            result.insert(QStringLiteral("queued"), true);
+                        }
+                    } else {
+                        error = QStringLiteral("unknown command");
+                    }
+                    result.insert(QStringLiteral("ok"), error.isEmpty());
+                    if (!error.isEmpty()) {
+                        result.insert(QStringLiteral("error"), error);
+                    }
+                    QSaveFile reply(dir.filePath(id + QStringLiteral(".response.json")));
+                    const QByteArray bytes = QJsonDocument(result).toJson(QJsonDocument::Compact);
+                    if (!reply.open(QIODevice::WriteOnly) || reply.write(bytes) != bytes.size() ||
+                        !reply.commit()) {
+                        LOG_ERROR(Frontend, "Failed to write QA control reply");
+                    }
+                    QFile::remove(claimed);
+                    if (quit) {
+                        QTimer::singleShot(0, this, [this] { close(); });
+                    } else {
+                        timer->start();
+                    }
+                    break;
+                }
+            });
+            timer->start();
+            LOG_INFO(Frontend, "Local QA control enabled");
+        }
+    }
+#endif
 }
 
 GMainWindow::~GMainWindow() {
