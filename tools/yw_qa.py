@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Local Linux movie replay QA. No game data is uploaded."""
 import argparse
+import hashlib
+import itertools
 import json
 import math
 import os
@@ -61,7 +63,30 @@ def check_tree(root):
                     raise ValueError(f"unsafe symlink: {p}")
 
 
-def configure(user):
+RENDERERS = {"opengl": (1, "OpenGL"), "vulkan": (2, "Vulkan")}
+
+
+def set_ini_section(path, section, settings):
+    """Update only specified QSettings keys, preserving other sections."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    header = f"[{section}]"
+    matches = [i for i, line in enumerate(lines) if line.strip() == header]
+    if len(matches) > 1:
+        raise ValueError(f"duplicate {header} in {path}")
+    if matches:
+        start = matches[0] + 1
+        end = next((i for i in range(start, len(lines))
+                    if lines[i].lstrip().startswith("[")), len(lines))
+        kept = [line for line in lines[start:end]
+                if line.split("=", 1)[0].strip() not in settings]
+        lines[start:end] = [f"{k}={v}" for k, v in settings.items()] + kept
+    else:
+        lines += ["", header] + [f"{k}={v}" for k, v in settings.items()]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def configure(user, title=None, renderer=None, resolution=None):
     config = user / "config" / "qt-config.ini"
     if not config.is_file():
         raise ValueError("portable config/qt-config.ini is required")
@@ -71,17 +96,46 @@ def configure(user):
         for value in re.findall(r"(?im)^\s*use_custom_storage\s*=\s*(.*?)\s*$", data):
             if value.lower() != "false":
                 raise ValueError(f"custom storage must be disabled: {ini}")
-    data = config.read_text(encoding="utf-8")
-    match = re.search(r"(?m)^\[Debugging\]\s*$", data)
-    if match:
-        next_section = re.search(r"(?m)^\[", data[match.end():])
-        end = match.end() + next_section.start() if next_section else len(data)
-        body = data[match.end():end]
-        body = re.sub(r"(?m)^\s*record_frame_times\s*=.*(?:\n|$)", "\n", body)
-        data = data[:match.end()] + "\nrecord_frame_times=true\n" + body + data[end:]
-    else:
-        data += "\n[Debugging]\nrecord_frame_times=true\n"
-    config.write_text(data, encoding="utf-8")
+    set_ini_section(config, "Debugging", {"record_frame_times": "true"})
+    overrides = {}
+    if renderer is not None:
+        overrides["graphics_api"] = str(RENDERERS[renderer][0])
+    if resolution is not None:
+        overrides["resolution_factor"] = str(resolution)
+    if overrides:
+        if not title or not re.fullmatch(r"[0-9A-F]{16}", title):
+            raise ValueError("invalid title ID for renderer overrides")
+        keys = {k: v for k, v in overrides.items()}
+        keys.update({k + r"\default": "false" for k in overrides})
+        keys.update({k + r"\use_global": "true" for k in overrides})
+        set_ini_section(config, "Renderer", keys)
+        # Per-title settings otherwise override the global renderer or scale.
+        custom = user / "config" / "custom" / f"{title}.ini"
+        set_ini_section(custom, "Renderer",
+                        {k + r"\use_global": "true" for k in overrides})
+
+
+def logged_settings(logs):
+    result = {}
+    for key, value in re.findall(r"\b((?:Renderer|Core)_[A-Za-z0-9_]+): ([^\r\n]*)", logs):
+        result[key] = value.strip()
+    return result
+
+
+def verify_settings(report, renderer, resolution):
+    settings = report["logged_settings"]
+    if renderer is not None and settings.get("Renderer_GraphicsAPI") != RENDERERS[renderer][1]:
+        raise ValueError("requested renderer not confirmed by emulator configuration log")
+    if resolution is not None and settings.get("Renderer_UseResolutionFactor") != str(resolution):
+        raise ValueError("requested resolution not confirmed by emulator configuration log")
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def rss_kib(pid):
@@ -92,7 +146,7 @@ def rss_kib(pid):
         return 0
 
 
-def replay(args):
+def replay(args, reports=None):
     seed = args.profile.resolve(strict=True)
     source = seed / "user"
     if not source.is_dir() or source.is_symlink():
@@ -115,7 +169,7 @@ def replay(args):
     user = run / "user"
     subprocess.run(["cp", "-a", "--reflink=always", "--", str(source), str(user)], check=True)
     check_tree(user)
-    configure(user)
+    configure(user, title, args.renderer, args.resolution)
     # Preserve the input fixture even if the frontend changes it.
     fixture = run / "fixture.ctm"
     shutil.copyfile(movie, fixture)
@@ -154,15 +208,19 @@ def replay(args):
     report = {"title_id": title, "exit_code": proc.returncode, "timeout": timed_out,
               "wall_seconds_including_boot_and_shutdown": time.monotonic() - start,
               "sampled_peak_rss_kib": peak, "qt_platform": args.qt_platform,
-              "movie_completed": False, "pass": False}
+              "movie_completed": False, "pass": False,
+              "renderer": args.renderer, "resolution": args.resolution,
+              "discard_frames": args.discard_frames, "run_dir": str(run)}
     logs = (run / "console.log").read_text(errors="replace")
     current_log = log_dir / "azahar_log.txt"
     if current_log.is_file():
         logs += "\n" + current_log.read_text(errors="replace")
+    report["logged_settings"] = logged_settings(logs)
     report["movie_completed"] = "Playback finished" in logs
     report["input_desync_reported"] = "playback will be out of sync" in logs
     csvs = list(log_dir.glob(f"*_{title}.csv"))
     try:
+        verify_settings(report, args.renderer, args.resolution)
         if len(csvs) != 1:
             raise ValueError(f"expected one new frame-time CSV, got {len(csvs)}")
         report["frame_times"] = summarize(csvs[0], args.discard_frames)
@@ -173,7 +231,109 @@ def replay(args):
         report["error"] = str(error)
     (run / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
+    if reports is not None:
+        reports.append(report)
     return 0 if report["pass"] else 1
+
+
+METRICS = ("mean_ms", "p50_ms", "p95_ms", "p99_ms", "max_ms")
+
+
+def aggregate(trials):
+    if not trials or not all(t["pass"] for t in trials):
+        return {"pass": False, "trials": len(trials)}
+    settings = trials[0]["logged_settings"]
+    if any(t["logged_settings"] != settings for t in trials):
+        return {"pass": False, "trials": len(trials), "error": "settings changed between trials"}
+    return {"pass": True, "trials": len(trials), "logged_settings": settings,
+            "median": {key: statistics.median(t["frame_times"][key] for t in trials)
+                       for key in METRICS},
+            "sampled_peak_rss_kib": max(t["sampled_peak_rss_kib"] for t in trials)}
+
+
+def compare(baseline, candidate):
+    if not baseline["pass"] or not candidate["pass"]:
+        return {"comparable": False, "reason": "failed trial"}
+    if baseline["logged_settings"] != candidate["logged_settings"]:
+        return {"comparable": False, "reason": "logged configuration differs"}
+    changes = {}
+    for key in METRICS:
+        old, new = baseline["median"][key], candidate["median"][key]
+        changes[key] = {"baseline": old, "candidate": new,
+                        "delta_ms": new - old,
+                        "delta_percent": (new - old) / old * 100 if old else None}
+    return {"comparable": True, "metrics": changes}
+
+
+def matrix(args):
+    # Use one seed and movie; clone fresh for every trial. Alternate build order.
+    if len(set(args.renderers)) != len(args.renderers) or len(set(args.resolutions)) != len(args.resolutions):
+        raise ValueError("matrix axes must not contain duplicates")
+    if args.repeat < 1:
+        raise ValueError("repeat must be positive")
+    executables = {"candidate": args.exe.resolve(strict=True)}
+    if args.baseline_exe:
+        executables["baseline"] = args.baseline_exe.resolve(strict=True)
+    movie = args.movie.resolve(strict=True)
+    output = args.output.resolve()
+    # Do not overwrite previous results or create outputs inside the seed.
+    seed = args.profile.resolve(strict=True)
+    if output.is_relative_to(seed):
+        raise ValueError("matrix report must be outside the seed")
+    summary = {"title_id": movie_title(movie), "movie_sha256": sha256_file(movie),
+               "seed": str(seed), "game": args.game, "qt_platform": args.qt_platform,
+               "discard_frames": args.discard_frames, "repeat": args.repeat,
+               "builds": {k: {"path": str(v), "sha256": sha256_file(v)}
+                          for k, v in executables.items()}, "cells": [], "pass": False}
+    # Reserve a fresh path, refusing overwrite.
+    with output.open("x", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2)
+        f.write("\n")
+    def save():
+        # Replace only the report created by this invocation.
+        tmp = output.with_name(output.name + ".partial")
+        with tmp.open("x", encoding="utf-8") as f:
+            json.dump(summary, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, output)
+
+    for renderer, resolution in itertools.product(args.renderers, args.resolutions):
+        trials = {key: [] for key in executables}
+        cell = {"renderer": renderer, "resolution": resolution, "runs": trials}
+        summary["cells"].append(cell)
+        for index in range(args.repeat):
+            order = list(executables)
+            if index % 2:
+                order.reverse()
+            for name in order:
+                options = argparse.Namespace(**vars(args))
+                options.exe = executables[name]
+                options.renderer = renderer
+                options.resolution = resolution
+                print(f"Matrix: {renderer} {resolution}x {name} trial {index + 1}/{args.repeat}",
+                      flush=True)
+                try:
+                    replay(options, trials[name])
+                except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+                    trials[name].append({"pass": False, "error": str(error)})
+                save()
+                if not trials[name][-1]["pass"]:
+                    cell["error"] = "stopped after failed trial"
+                    save()
+                    return 1
+        cell["aggregates"] = {k: aggregate(v) for k, v in trials.items()}
+        cell["pass"] = all(v["pass"] for v in cell["aggregates"].values())
+        if "baseline" in executables:
+            cell["comparison"] = compare(cell["aggregates"]["baseline"],
+                                         cell["aggregates"]["candidate"])
+            cell["pass"] &= cell["comparison"]["comparable"]
+        save()
+        if not cell["pass"]:
+            return 1
+    summary["pass"] = True
+    save()
+    print(f"Matrix report: {output}")
+    return 0
 
 
 def main():
@@ -182,23 +342,32 @@ def main():
     analyze = sub.add_parser("analyze", help="summarize an existing frame-time CSV")
     analyze.add_argument("csv", type=Path)
     run = sub.add_parser("replay", help="clone a portable profile and replay one CTM")
-    run.add_argument("--profile", type=Path, required=True)
-    run.add_argument("--exe", type=Path, required=True)
-    run.add_argument("--movie", type=Path, required=True)
-    run.add_argument("--game", required=True, help="game path relative to profile/user")
-    run.add_argument("--qt-platform", choices=["wayland", "xcb"], default="wayland")
-    run.add_argument("--timeout", type=float, default=300)
-    for command in (analyze, run):
+    batch = sub.add_parser("matrix", help="repeat renderer/resolution combinations")
+    for command in (run, batch):
+        command.add_argument("--profile", type=Path, required=True)
+        command.add_argument("--exe", type=Path, required=True)
+        command.add_argument("--movie", type=Path, required=True)
+        command.add_argument("--game", required=True, help="game path relative to profile/user")
+        command.add_argument("--qt-platform", choices=["wayland", "xcb"], default="wayland")
+        command.add_argument("--timeout", type=float, default=300)
+    run.add_argument("--renderer", choices=RENDERERS)
+    run.add_argument("--resolution", type=int, choices=range(1, 19))
+    batch.add_argument("--renderers", nargs="+", choices=RENDERERS, default=["vulkan", "opengl"])
+    batch.add_argument("--resolutions", nargs="+", type=int, choices=range(1, 19), default=[1, 3, 5])
+    batch.add_argument("--repeat", type=int, default=3)
+    batch.add_argument("--baseline-exe", type=Path)
+    batch.add_argument("--output", type=Path, required=True)
+    for command in (analyze, run, batch):
         command.add_argument("--discard-frames", type=int, default=0)
     args = parser.parse_args()
-    if args.discard_frames < 0 or (args.command == "replay" and
+    if args.discard_frames < 0 or (args.command != "analyze" and
                                   (not math.isfinite(args.timeout) or args.timeout <= 0)):
         parser.error("discard-frames must be nonnegative and timeout finite and positive")
     try:
         if args.command == "analyze":
             print(json.dumps(summarize(args.csv, args.discard_frames), indent=2))
             return 0
-        return replay(args)
+        return matrix(args) if args.command == "matrix" else replay(args)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"QA failed: {error}\n")
 
