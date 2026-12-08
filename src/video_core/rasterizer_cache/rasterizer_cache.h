@@ -98,6 +98,7 @@ RasterizerCache<T>::RasterizerCache(Memory::MemorySystem& memory_,
 template <class T>
 RasterizerCache<T>::~RasterizerCache() {
     ClearAll(false);
+    renderer.PublishSurfaceTelemetry(telemetry);
 }
 
 template <class T>
@@ -127,6 +128,7 @@ void RasterizerCache<T>::TickFrame() {
         }
         UnregisterAll();
     }
+    renderer.PublishSurfaceTelemetry(telemetry);
 }
 
 template <class T>
@@ -136,22 +138,40 @@ void RasterizerCache<T>::SentenceSurface(SurfaceId surface_id) {
         .resource_tick = runtime.GetResourceTick(),
         .frame = static_cast<u64>(renderer.GetCurrentFrame()),
     });
+    if (renderer.SurfaceTelemetryEnabled()) {
+        ++telemetry.sentenced_surfaces;
+        telemetry.UpdatePending(sentenced.size());
+    }
 }
 
 template <class T>
 void RasterizerCache<T>::RunGarbageCollector() {
     const u64 resource_free_tick = runtime.GetResourceFreeTick();
     const u64 current_frame = static_cast<u64>(renderer.GetCurrentFrame());
+    const bool measure = renderer.SurfaceTelemetryEnabled();
+    if (measure) {
+        ++telemetry.gc_passes;
+    }
     for (auto it = sentenced.begin(); it != sentenced.end();) {
         const bool in_use = resource_free_tick <= it->resource_tick;
         const bool recyclable = current_frame < it->frame + RECYCLE_FRAMES;
         if (in_use || recyclable) {
+            if (measure) {
+                telemetry.gc_retained_in_use += in_use;
+                telemetry.gc_retained_young += recyclable;
+            }
             ++it;
             continue;
         }
         RemoveFramebuffers(it->surface_id);
         slot_surfaces.erase(it->surface_id);
         it = sentenced.erase(it);
+        if (measure) {
+            ++telemetry.gc_erased_surfaces;
+        }
+    }
+    if (measure) {
+        telemetry.UpdatePending(sentenced.size());
     }
 }
 
@@ -995,6 +1015,13 @@ SurfaceId RasterizerCache<T>::FindMatch(const SurfaceParams& params, ScaleMatch 
             return std::make_pair(surface.CanTexCopy(params), surface.GetInterval());
         });
     });
+    if (renderer.SurfaceTelemetryEnabled()) {
+        if (match_id) {
+            ++telemetry.match_hits;
+        } else {
+            ++telemetry.match_misses;
+        }
+    }
     return match_id;
 }
 
@@ -1231,6 +1258,9 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
             // The sentenced copy inherited the flag set above. A guest image is not custom
             if (!replaced.IsCustom()) {
                 replaced.flags &= ~SurfaceFlagBits::Custom;
+            }
+            if (renderer.SurfaceTelemetryEnabled()) {
+                ++telemetry.custom_replacements;
             }
             SentenceSurface(old_id);
         }
@@ -1486,10 +1516,18 @@ SurfaceId RasterizerCache<T>::CreateSurface(const SurfaceParams& params,
                    surface.sample_count == params.sample_count;
         });
         if (it == sentenced.end()) {
-            return slot_surfaces.insert(runtime, params, initial_flags);
+            const auto new_id = slot_surfaces.insert(runtime, params, initial_flags);
+            if (renderer.SurfaceTelemetryEnabled()) {
+                ++telemetry.new_surfaces;
+            }
+            return new_id;
         }
         const SurfaceId surface_id = it->surface_id;
         sentenced.erase(it);
+        if (renderer.SurfaceTelemetryEnabled()) {
+            ++telemetry.recycled_surfaces;
+            telemetry.UpdatePending(sentenced.size());
+        }
         return surface_id;
     }();
     Surface& surface = slot_surfaces[surface_id];
