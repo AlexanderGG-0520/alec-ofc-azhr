@@ -68,7 +68,49 @@ existing CSV records **system frame processing duration in milliseconds excludin
 frame-limiter wait**, not host presentation intervals or game FPS. Percentiles
 and slow processing-frame counts must not be interpreted as display FPS or
 visible stutters. RSS is sampled at 250 ms, not an exact peak or PSS. VRAM,
-presentation timing, surface recycling counters, screenshot assertions, automatic
-renderer matrix and baseline comparison are follow-up work. Use the same
+presentation timing, surface recycling counters and screenshot assertions are
+follow-up work. Use the same
 recording and initial profile for repeated comparisons; report cold/warm cache
 conditions separately. No ROM or save data belongs in CI.
+
+## Renderer/resolution matrix
+
+```sh
+python3 tools/yw_qa.py matrix \
+  --exe /absolute/path/to/candidate/azahar \
+  --profile /absolute/path/to/seed-profile \
+  --movie /absolute/path/to/scenario.ctm \
+  --game 'sdmc/Nintendo 3DS/.../title/00040000/.../content/00000000.app' \
+  --renderers vulkan opengl --resolutions 1 3 5 --repeat 3 \
+  --qt-platform wayland --timeout 300 --discard-frames 120 \
+  --output /absolute/path/to/new-matrix.json
+```
+
+Use `replay --renderer vulkan --resolution 3` to check a single combination
+before running a full matrix. The matrix runs sequentially and clones the same
+seed each time. It overrides only the renderer and resolution, including the
+per-title use-global flags, in the run copy and validates the effective values
+against the emulator configuration log. It aborts on a failed replay or
+configuration mismatch and preserves partial results. The output path must
+not already exist and must be outside the seed.
+
+Optional `--baseline-exe /absolute/path/to/baseline/azahar` runs both builds
+for each cell, alternating the execution order on successive trials. **Both
+executables must support the QA movie-exit hook and frame-time logging**.
+An unmodified v0.6.4 release is not a compatible automated baseline; build
+a baseline with the same QA hook (and short-recording guard) but without
+the optimization under test. No such baseline build is supplied here.
+
+The summary records executable and CTM SHA-256 hashes, per-trial results,
+median per-trial percentiles, sampled peak RSS and signed percent changes
+(candidate minus baseline; negative processing-time deltas are improvements).
+The comparison rejects differing logged Core/Renderer configurations; it
+does not verify every possible setting or guarantee identical guest state.
+The seed is assumed unchanged and both executables must use equivalent build
+flags, driver settings and runtime conditions. A matrix pass means that the
+replays completed and settings matched, not that performance necessarily
+improved. No automatic performance threshold has been imposed yet.
+
+The default matrix is 18 runs (36 with a baseline); start with one cell and
+one repetition. Each run directory is retained and modified blocks consume
+disk space. Do not run a large matrix without checking available space.
