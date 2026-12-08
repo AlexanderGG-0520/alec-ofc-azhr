@@ -165,7 +165,7 @@ credentials or raw logs. The agent should not delete run directories or mutate
 the seed. Close each run normally before starting another.
 
 For Codex CLI, use live status/telemetry for exploratory investigation and
-the CTM matrix for reproducible performance comparisons. Screenshots, confirmed frame-step completion and GPU resource counters
+the CTM matrix for reproducible performance comparisons. Confirmed frame-step completion and GPU resource counters
 are not implemented yet. The synthetic protocol test does not validate the
 C++ frontend or the real game execution.
 
@@ -213,3 +213,36 @@ Synthetic tests:
 python3 -m unittest discover -s tools/tests -p 'test_azaharctl.py' -v
 ctest --test-dir build --output-on-failure
 ```
+
+## Live screenshots for visual QA
+
+```sh
+python3 tools/azaharctl.py screenshot --run "$run" --screen both
+python3 tools/azaharctl.py screenshot --run "$run" --screen top --scale 2
+python3 tools/azaharctl.py screenshot --run "$run" --screen bottom
+```
+
+The game must be running (not paused), with OpenGL or Vulkan and stereoscopic
+rendering disabled. Capture uses the renderer's next-frame readback rather
+than a Wayland/X11 desktop screenshot. Screen coordinates are independent of
+the desktop layout. At scale 1, top is 400x240, bottom is 320x240, and both
+is 400x480 with the bottom screen at (40,240). Scale 2 and 3 multiply these
+coordinates. For touch, use native bottom-screen coordinates; subtract the
+bottom-screen offset and divide by the screenshot scale for a combined image.
+For example, at scale 1 combined image point (200,360) maps to touch (160,120).
+
+Successful commands return JSON with the absolute local PNG path, dimensions,
+screen, scale and completed=true after the PNG is atomically published and its
+header/dimensions are checked. Files remain in the private run's control
+directory; they may be inspected locally by the agent. A timeout does not
+cancel an already queued GPU readback. Do not retry automatically or request
+concurrent captures. Capture is intended for exploratory QA, not for timing
+measurements: readback and PNG encoding affect frame performance. Renderer
+post-processing, eye selection and cursor behavior can affect the pixels.
+The API does not perform OCR or semantic image recognition. The CLI tests use
+synthetic PNG headers and do not prove actual rendered pixels are correct.
+
+The renderer keeps its screenshot pending flag set until the callback returns;
+the ordinary Qt capture path now also checks that flag before replacing its
+image buffer. Live captures retain their image buffer through a shared
+callback and do not access Qt frontend widgets from the rendering thread.
