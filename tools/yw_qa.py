@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import statistics
 import struct
 import subprocess
@@ -117,11 +118,14 @@ def replay(args):
     configure(user)
     # Preserve the input fixture even if the frontend changes it.
     fixture = run / "fixture.ctm"
-    subprocess.run(["cp", "--reflink=always", "--", str(movie), str(fixture)],
-                   check=True) if movie.parent == seed.parent else fixture.write_bytes(movie.read_bytes())
+    shutil.copyfile(movie, fixture)
     log_dir = user / "log"
-    log_dir.mkdir(exist_ok=True)
-    before = {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in log_dir.glob("*.csv")}
+    # Separate prior logs from this run to prevent false success on stale completion markers.
+    if log_dir.is_symlink() or (log_dir.exists() and not log_dir.is_dir()):
+        raise ValueError("portable log path must be a directory, not a link")
+    if log_dir.exists():
+        log_dir.rename(run / "seed-log")
+    log_dir.mkdir()
     env = dict(os.environ, HOME=str(run), XDG_DATA_HOME=str(run / "xdg-data"),
                XDG_CONFIG_HOME=str(run / "xdg-config"), XDG_CACHE_HOME=str(run / "xdg-cache"),
                QT_QPA_PLATFORM=args.qt_platform)
@@ -157,8 +161,7 @@ def replay(args):
         logs += "\n" + current_log.read_text(errors="replace")
     report["movie_completed"] = "Playback finished" in logs
     report["input_desync_reported"] = "playback will be out of sync" in logs
-    csvs = [p for p in log_dir.glob(f"*_{title}.csv")
-            if before.get(p.name) != (p.stat().st_mtime_ns, p.stat().st_size)]
+    csvs = list(log_dir.glob(f"*_{title}.csv"))
     try:
         if len(csvs) != 1:
             raise ValueError(f"expected one new frame-time CSV, got {len(csvs)}")
