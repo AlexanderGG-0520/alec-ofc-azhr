@@ -15,7 +15,30 @@ import uuid
 
 import yw_qa
 
-COMMANDS = ("status", "pause", "resume", "advance", "stop", "quit")
+COMMANDS = ("status", "pause", "resume", "advance", "stop", "quit", "input-release")
+BUTTONS = {name: 1 << i for i, name in enumerate(
+    ("A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L", "X", "Y"))}
+
+
+def input_payload(buttons, circle, touch, polls):
+    x, y = circle
+    if not all(math.isfinite(v) for v in circle) or x*x + y*y > 1.000000001:
+        raise ValueError("circle pad must be within the unit circle")
+    cx, cy = round(x * 154), round(y * 154)
+    # Rounding near the edge can otherwise exceed the calibrated raw radius.
+    while cx*cx + cy*cy > 154*154:
+        if abs(cx) >= abs(cy):
+            cx -= 1 if cx > 0 else -1
+        else:
+            cy -= 1 if cy > 0 else -1
+    if not 1 <= polls <= 7020:
+        raise ValueError("polls must be in 1..7020")
+    tx, ty = touch if touch is not None else (0, 0)
+    if not 0 <= tx < 320 or not 0 <= ty < 240:
+        raise ValueError("touch coordinates must be inside 320x240")
+    return {"buttons": sum(BUTTONS[b] for b in set(buttons)),
+            "circle_x": cx, "circle_y": cy, "touch_x": tx, "touch_y": ty,
+            "touch": touch is not None, "polls": polls}
 
 
 def control_path(run):
@@ -28,8 +51,8 @@ def control_path(run):
     return control
 
 
-def call(run, command, timeout=5):
-    if command not in COMMANDS:
+def call(run, command, timeout=5, fields=None):
+    if command not in COMMANDS and command != "input":
         raise ValueError("unknown command")
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be finite and positive")
@@ -39,6 +62,11 @@ def call(run, command, timeout=5):
     response = control / f"{request_id}.response.json"
     staging = control / f"{request_id}.tmp"
     payload = {"protocol": 1, "id": request_id, "command": command}
+    if fields is not None:
+        if command != "input" or set(fields) != {"buttons", "circle_x", "circle_y",
+                                                "touch_x", "touch_y", "touch", "polls"}:
+            raise ValueError("invalid input fields")
+        payload.update(fields)
     try:
         with staging.open("x", encoding="utf-8") as stream:
             json.dump(payload, stream)
@@ -134,6 +162,13 @@ def main():
         cmd = sub.add_parser(name)
         cmd.add_argument("--run", type=Path, required=True)
         cmd.add_argument("--timeout", type=float, default=15 if name in ("quit", "stop") else 5)
+    inp = sub.add_parser("input", help="queue a bounded pad/touch sample")
+    inp.add_argument("--run", type=Path, required=True)
+    inp.add_argument("--buttons", nargs="+", choices=BUTTONS, default=[])
+    inp.add_argument("--circle", nargs=2, type=float, default=(0.0, 0.0), metavar=("X", "Y"))
+    inp.add_argument("--touch", nargs=2, type=int, metavar=("X", "Y"))
+    inp.add_argument("--polls", type=int, default=24)
+    inp.add_argument("--timeout", type=float, default=5)
     telemetry = sub.add_parser("telemetry", help="collect cached performance samples as JSON")
     telemetry.add_argument("--run", type=Path, required=True)
     telemetry.add_argument("--samples", type=int, default=10)
@@ -145,6 +180,9 @@ def main():
     try:
         if args.command == "start":
             result = launch(args)
+        elif args.command == "input":
+            fields = input_payload(args.buttons, args.circle, args.touch, args.polls)
+            result = call(args.run, "input", args.timeout, fields)
         elif args.command == "telemetry":
             if args.samples < 1 or args.samples > 3600 or not math.isfinite(args.interval) or args.interval < 1:
                 raise ValueError("use 1..3600 samples and an interval of at least one second")
