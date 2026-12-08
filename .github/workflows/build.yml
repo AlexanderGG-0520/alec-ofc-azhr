@@ -32,6 +32,8 @@ jobs:
         run: python3 tools/test-yw-archive-update.py -v
       - name: Test local replay QA tooling (synthetic fixtures only)
         run: python3 -m unittest discover -s tools/tests -p 'test_yw_qa.py' -v
+      - name: Test live QA control client (synthetic fixtures only)
+        run: python3 -m unittest discover -s tools/tests -p 'test_azaharctl.py' -v
 
   level256-identity-audit:
     runs-on: ubuntu-latest
