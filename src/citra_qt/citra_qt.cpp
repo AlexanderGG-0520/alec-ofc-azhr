@@ -17,6 +17,8 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QImage>
+#include <QPainter>
 #include <QSaveFile>
 #include <QSettings>
 #include <QFileSystemWatcher>
@@ -659,6 +661,76 @@ GMainWindow::GMainWindow(Core::System& system_)
                         error = QStringLiteral("no active game");
                     } else if (movie.GetPlayMode() != Core::Movie::PlayMode::None) {
                         error = QStringLiteral("live controls unavailable during movie playback/recording");
+                    } else if (command == QStringLiteral("screenshot")) {
+                        const QString screen = object.value(QStringLiteral("screen")).toString();
+                        const int scale = object.value(QStringLiteral("scale")).toInt(-1);
+                        auto& renderer = system.GPU().Renderer();
+                        if ((screen != QStringLiteral("top") &&
+                             screen != QStringLiteral("bottom") &&
+                             screen != QStringLiteral("both")) ||
+                            scale < 1 || scale > 3) {
+                            error = QStringLiteral("invalid capture screen or scale");
+                        } else if (Settings::values.graphics_api.GetValue() ==
+                                   Settings::GraphicsAPI::Software) {
+                            error = QStringLiteral("capture requires OpenGL or Vulkan");
+                        } else if (Settings::values.render_3d.GetValue() !=
+                                   Settings::StereoRenderOption::Off) {
+                            error = QStringLiteral("disable stereoscopic rendering for QA capture");
+                        } else if (system.frame_limiter.IsFrameAdvancing() || !emu_thread->IsRunning()) {
+                            error = QStringLiteral("resume emulation before capturing");
+                        } else if (renderer.IsScreenshotPending()) {
+                            error = QStringLiteral("screenshot already pending");
+                        } else {
+                            // Fixed native screen coordinates, independent of desktop layout.
+                            const bool top = screen != QStringLiteral("bottom");
+                            const bool bottom = screen != QStringLiteral("top");
+                            const u32 width = (top ? 400 : 320) * static_cast<u32>(scale);
+                            const u32 height = (top && bottom ? 480 : 240) *
+                                               static_cast<u32>(scale);
+                            const u32 offset = (top && bottom ? 40 : 0) * static_cast<u32>(scale);
+                            const u32 bottom_y = (top && bottom ? 240 : 0) * static_cast<u32>(scale);
+                            const Layout::FramebufferLayout layout{
+                                width, height, top, bottom,
+                                {0, 0, 400u * scale, 240u * scale},
+                                {offset, bottom_y, offset + 320u * scale,
+                                 bottom_y + 240u * scale}};
+                            auto image = std::make_shared<QImage>(
+                                static_cast<int>(width), static_cast<int>(height), QImage::Format_RGB32);
+                            if (image->isNull()) {
+                                error = QStringLiteral("capture allocation failed");
+                            } else {
+                                const QString name = id + QStringLiteral(".capture.png");
+                                const QString path = dir.filePath(name);
+                                const QString failure = dir.filePath(id + QStringLiteral(".capture-error"));
+                                // Own the buffer via the callback; never access frontend widgets
+                                // from the rendering thread. Publish only a complete PNG.
+                                renderer.RequestScreenshot(
+                                    image->bits(),
+                                    [image, path, failure, top, bottom, scale](bool invert_y) {
+                                        QImage output = GetMirroredImage(*image, false, invert_y);
+                                        if (top && bottom) {
+                                            QPainter painter(&output);
+                                            painter.fillRect(0, 240 * scale, 40 * scale,
+                                                             240 * scale, Qt::black);
+                                            painter.fillRect(360 * scale, 240 * scale, 40 * scale,
+                                                             240 * scale, Qt::black);
+                                        }
+                                        QSaveFile file(path);
+                                        if (!file.open(QIODevice::WriteOnly) ||
+                                            !output.save(&file, "PNG") || !file.commit()) {
+                                            QSaveFile marker(failure);
+                                            if (marker.open(QIODevice::WriteOnly)) {
+                                                marker.write("PNG capture failed");
+                                                marker.commit();
+                                            }
+                                        }
+                                    }, layout);
+                                result.insert(QStringLiteral("queued"), true);
+                                result.insert(QStringLiteral("capture"), name);
+                                result.insert(QStringLiteral("width"), static_cast<int>(width));
+                                result.insert(QStringLiteral("height"), static_cast<int>(height));
+                            }
+                        }
                     } else if (command == QStringLiteral("input-release")) {
                         system.qa_input.Release();
                     } else if (command == QStringLiteral("input")) {
