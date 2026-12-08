@@ -21,6 +21,7 @@
 #include "core/perf_stats.h"
 #include "core/qa_input.h"
 #include "core/qa_state_request.h"
+#include "video_core/rasterizer_cache/surface_cache_telemetry.h"
 
 namespace Frontend {
 class EmuWindow;
@@ -310,6 +311,7 @@ public:
     FrameLimiter frame_limiter;
     QAInput qa_input;
     QAStateRequest qa_state;
+    VideoCore::SurfaceCacheTelemetry qa_surface_cache;
 
     void SetStatus(ResultStatus new_status, const char* details = nullptr) {
         status = new_status;
