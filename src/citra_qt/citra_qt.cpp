@@ -618,7 +618,29 @@ GMainWindow::GMainWindow(Core::System& system_)
                         result.insert(QStringLiteral("pid"),
                                       static_cast<double>(QCoreApplication::applicationPid()));
                         result.insert(QStringLiteral("active"), active);
-                        result.insert(QStringLiteral("input_pending"), system.qa_input.Pending());
+                        result.insert(QStringLiteral("input_pending"), system.qa_input.Pending()); 
+                        const auto gpu_sample = system.qa_surface_cache.Read();
+                        if (active && gpu_sample.available) {
+                            const auto& c = gpu_sample.counters;
+                            const auto number = [](u64 n) {
+                                return QString::number(static_cast<qulonglong>(n));
+                            };
+                            result.insert(QStringLiteral("surface_cache"), QJsonObject{
+                                {QStringLiteral("generation"), number(gpu_sample.generation)},
+                                {QStringLiteral("frame"), number(gpu_sample.frame)},
+                                {QStringLiteral("new_surfaces"), number(c.new_surfaces)},
+                                {QStringLiteral("recycled_surfaces"), number(c.recycled_surfaces)},
+                                {QStringLiteral("custom_replacements"), number(c.custom_replacements)},
+                                {QStringLiteral("sentenced_surfaces"), number(c.sentenced_surfaces)},
+                                {QStringLiteral("gc_erased_surfaces"), number(c.gc_erased_surfaces)},
+                                {QStringLiteral("pending_surfaces"), number(c.pending_surfaces)},
+                                {QStringLiteral("peak_pending_surfaces"), number(c.peak_pending_surfaces)},
+                                {QStringLiteral("gc_passes"), number(c.gc_passes)},
+                                {QStringLiteral("gc_retained_in_use"), number(c.gc_retained_in_use)},
+                                {QStringLiteral("gc_retained_young"), number(c.gc_retained_young)},
+                                {QStringLiteral("match_hits"), number(c.match_hits)},
+                                {QStringLiteral("match_misses"), number(c.match_misses)}});
+                        }
                         const auto frame = system.frame_limiter.GetFrameAdvanceState();
                         const auto state = system.qa_state.Get();
                         result.insert(QStringLiteral("paused"), active && frame.enabled);
