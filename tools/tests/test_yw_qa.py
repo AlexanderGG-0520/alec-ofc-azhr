@@ -85,6 +85,57 @@ class QaTests(unittest.TestCase):
         qa.configure(self.root)
         self.assertIn("[Debugging]\nrecord_frame_times=true\n", ini.read_text())
 
+    def test_renderer_overrides(self):
+        config = self.root / "config"
+        config.mkdir()
+        ini = config / "qt-config.ini"
+        ini.write_text("[Renderer]\ngraphics_api=1\ngraphics_api\\default=true\n"
+                       "resolution_factor=2\nother=42\n")
+        title = "0004000000155100"
+        custom = config / "custom" / f"{title}.ini"
+        custom.parent.mkdir()
+        custom.write_text("[Renderer]\ngraphics_api=1\ngraphics_api\\use_global=false\n"
+                          "resolution_factor\\use_global=false\nother=99\n")
+        qa.configure(self.root, title, "vulkan", 5)
+        result = ini.read_text()
+        self.assertIn("graphics_api=2\n", result)
+        self.assertIn("graphics_api\\default=false\n", result)
+        self.assertIn("resolution_factor=5\n", result)
+        self.assertIn("other=42\n", result)
+        custom_result = custom.read_text()
+        self.assertIn("graphics_api\\use_global=true\n", custom_result)
+        self.assertIn("resolution_factor\\use_global=true\n", custom_result)
+        self.assertNotIn("use_global=false", custom_result)
+        self.assertIn("other=99\n", custom_result)
+
+    def test_logged_settings_validation(self):
+        logs = ("[ 1.0] Config <Info> Renderer_GraphicsAPI: Vulkan\n"
+                "[ 1.0] Config <Info> Renderer_UseResolutionFactor: 5\n")
+        report = {"logged_settings": qa.logged_settings(logs)}
+        qa.verify_settings(report, "vulkan", 5)
+        with self.assertRaises(ValueError):
+            qa.verify_settings(report, "opengl", 5)
+        with self.assertRaises(ValueError):
+            qa.verify_settings(report, "vulkan", 3)
+
+    def test_aggregate_and_compare(self):
+        def trial(value, settings=None):
+            return {"pass": True,
+                    "logged_settings": settings or {"Renderer_GraphicsAPI": "Vulkan"},
+                    "frame_times": {key: value for key in qa.METRICS},
+                    "sampled_peak_rss_kib": 123}
+        baseline = qa.aggregate([trial(10), trial(20), trial(30)])
+        candidate = qa.aggregate([trial(8), trial(16), trial(24)])
+        result = qa.compare(baseline, candidate)
+        self.assertTrue(result["comparable"])
+        self.assertEqual(result["metrics"]["p99_ms"]["delta_percent"], -20)
+        self.assertFalse(qa.aggregate([trial(1), {"pass": False}])["pass"])
+        wrong = qa.aggregate([trial(16, {"Renderer_GraphicsAPI": "OpenGL"})])
+        self.assertFalse(qa.compare(baseline, wrong)["comparable"])
+        self.assertFalse(qa.aggregate([trial(1), trial(1, {"other": "different"})])["pass"])
+        zero = qa.aggregate([trial(0)])
+        self.assertIsNone(qa.compare(zero, candidate)["metrics"]["p99_ms"]["delta_percent"])
+
 
 if __name__ == "__main__":
     unittest.main()
