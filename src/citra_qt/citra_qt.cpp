@@ -5055,6 +5055,15 @@ void GMainWindow::OpenPerGameConfiguration(u64 title_id, const QString& file_nam
 
 void GMainWindow::OnMoviePlaybackCompleted() {
     OnPauseGame();
+    if (QCoreApplication::arguments().contains(QStringLiteral("--qa-exit-after-movie"))) {
+        // The movie callback is delivered via BlockingQueuedConnection from the emulation thread.
+        // Defer shutdown until this slot returns, otherwise waiting for that thread deadlocks.
+        QTimer::singleShot(0, this, [this] {
+            ShutdownGame();
+            close();
+        });
+        return;
+    }
     QMessageBox::information(this, tr("Playback Completed"), tr("Movie playback completed."));
 }
 
