@@ -16,6 +16,7 @@
 #include "video_core/rasterizer_cache/framebuffer_base.h"
 #include "video_core/rasterizer_cache/sampler_params.h"
 #include "video_core/rasterizer_cache/surface_params.h"
+#include "video_core/rasterizer_cache/surface_cache_telemetry.h"
 #include "video_core/rasterizer_cache/texture_cube.h"
 
 namespace Memory {
@@ -164,6 +165,9 @@ private:
     SurfaceId FindMatch(const SurfaceParams& params, ScaleMatch match_scale_type,
                         std::optional<SurfaceInterval> validate_interval = std::nullopt);
 
+    /// Queue a surface for deletion while retaining it briefly for safe reuse.
+    void SentenceSurface(SurfaceId surface_id);
+
     /// Unregisters sentenced surfaces that have surpassed the destruction threshold.
     void RunGarbageCollector();
 
@@ -220,7 +224,16 @@ private:
     tsl::robin_pg_map<u64, std::vector<SurfaceId>, Common::IdentityHash<u64>> page_table;
     std::unordered_map<FramebufferParams, FramebufferId> framebuffers;
     std::unordered_map<SamplerParams, SamplerId> samplers;
-    std::list<std::pair<SurfaceId, u64>> sentenced;
+    static constexpr u64 RECYCLE_FRAMES = 9;
+
+    struct SentencedSurface {
+        SurfaceId surface_id;
+        u64 resource_tick;
+        u64 frame;
+    };
+
+    std::list<SentencedSurface> sentenced;
+    SurfaceCacheCounters telemetry;
     Common::SlotVector<Surface> slot_surfaces;
     Common::SlotVector<Sampler> slot_samplers;
     Common::SlotVector<Framebuffer> slot_framebuffers;

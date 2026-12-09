@@ -7,6 +7,7 @@
 #include "common/common_types.h"
 #include "core/frontend/framebuffer_layout.h"
 #include "video_core/rasterizer_interface.h"
+#include "video_core/rasterizer_cache/surface_cache_telemetry.h"
 
 namespace Frontend {
 class EmuWindow;
@@ -100,6 +101,9 @@ public:
         return settings;
     }
 
+    bool SurfaceTelemetryEnabled() const { return surface_telemetry_enabled; }
+    void PublishSurfaceTelemetry(const SurfaceCacheCounters& counters);
+
     /// Returns true if a screenshot is being processed
     [[nodiscard]] bool IsScreenshotPending() const;
 
@@ -116,6 +120,10 @@ protected:
 protected:
     f32 current_fps = 0.0f; /// Current framerate, should be set by the renderer
     s32 current_frame = 0;  /// Current frame, should be set by the renderer
+
+private:
+    bool surface_telemetry_enabled{};
+    u64 surface_telemetry_generation{};
 };
 
 } // namespace VideoCore

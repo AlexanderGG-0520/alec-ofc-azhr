@@ -52,6 +52,7 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     rasterizer_cache/rasterizer_cache.cpp
     rasterizer_cache/rasterizer_cache.h
     rasterizer_cache/rasterizer_cache_base.h
+    rasterizer_cache/surface_cache_telemetry.h
     rasterizer_cache/sampler_params.h
     rasterizer_cache/slot_id.h
     rasterizer_cache/surface_base.cpp

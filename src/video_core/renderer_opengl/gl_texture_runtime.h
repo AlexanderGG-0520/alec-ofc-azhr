@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <limits>
+
 #include "video_core/rasterizer_cache/framebuffer_base.h"
 #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
 #include "video_core/rasterizer_cache/surface_base.h"
@@ -45,6 +47,15 @@ public:
     /// Gets an opaque tick-value used to indicate to the garbage collector when a surface was made.
     /// Incrementing this variable indicates that all previous resource ticks can be safely deleted
     u64 GetResourceTick();
+
+    u64 GetResourceFreeTick() {
+        return GetResourceTick();
+    }
+
+    /// Same-context OpenGL work is submitted in order.
+    u64 GetResourceRecycleTick() {
+        return std::numeric_limits<u64>::max();
+    }
 
     /// Submits and waits for current GPU work.
     void Finish();
@@ -96,7 +107,7 @@ private:
 
 private:
     const Driver& driver;
-    u64 current_resource_tick;
+    VideoCore::RendererBase& renderer;
     BlitHelper blit_helper;
     std::vector<u8> staging_buffer;
     std::array<OGLFramebuffer, 3> draw_fbos;

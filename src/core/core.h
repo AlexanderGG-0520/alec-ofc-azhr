@@ -19,6 +19,9 @@
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/movie.h"
 #include "core/perf_stats.h"
+#include "core/qa_input.h"
+#include "core/qa_state_request.h"
+#include "video_core/rasterizer_cache/surface_cache_telemetry.h"
 
 namespace Frontend {
 class EmuWindow;
@@ -142,6 +145,7 @@ public:
     enum class Signal : u32 { None, Shutdown, Reset, Save, Load };
 
     bool SendSignal(Signal signal, u32 param = 0);
+    std::optional<u64> QueueQAState(bool load, u32 slot);
 
     /// Request reset of the system
     void RequestReset(const std::string& chainload = "", std::optional<u8> mem_mode = {}) {
@@ -305,6 +309,9 @@ public:
 
     std::unique_ptr<PerfStats> perf_stats;
     FrameLimiter frame_limiter;
+    QAInput qa_input;
+    QAStateRequest qa_state;
+    VideoCore::SurfaceCacheTelemetry qa_surface_cache;
 
     void SetStatus(ResultStatus new_status, const char* details = nullptr) {
         status = new_status;
@@ -543,8 +550,8 @@ private:
     u64 title_id;
 
     std::mutex signal_mutex;
-    Signal current_signal;
-    u32 signal_param;
+    Signal current_signal{Signal::None};
+    u32 signal_param{};
 
     std::function<bool()> mic_permission_func;
     bool mic_permission_granted = false;

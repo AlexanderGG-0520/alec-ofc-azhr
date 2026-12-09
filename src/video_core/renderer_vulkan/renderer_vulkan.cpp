@@ -1204,7 +1204,7 @@ void RendererVulkan::LimitFramesAheadOfGpu() {
 }
 
 void RendererVulkan::RenderScreenshot() {
-    if (!settings.screenshot_requested.exchange(false)) {
+    if (!settings.screenshot_requested.load(std::memory_order_acquire)) {
         return;
     }
 
@@ -1213,6 +1213,9 @@ void RendererVulkan::RenderScreenshot() {
     }
 
     settings.screenshot_complete_callback(false);
+    settings.screenshot_complete_callback = {};
+    settings.screenshot_bits = nullptr;
+    settings.screenshot_requested.store(false, std::memory_order_release);
 }
 
 void RendererVulkan::RenderScreenshotWithStagingCopy() {

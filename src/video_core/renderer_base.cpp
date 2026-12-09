@@ -2,6 +2,9 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <cstdlib>
+#include <string_view>
+#include "common/logging/log.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/frontend/emu_window.h"
@@ -13,9 +16,37 @@ namespace VideoCore {
 
 RendererBase::RendererBase(Core::System& system_, Frontend::EmuWindow& window,
                            Frontend::EmuWindow* secondary_window_)
-    : system{system_}, render_window{window}, secondary_window{secondary_window_} {}
+    : system{system_}, render_window{window}, secondary_window{secondary_window_} {
+    const char* opt_in = std::getenv("AZAHAR_YW_QA_GPU_STATS");
+    surface_telemetry_enabled = opt_in && std::string_view(opt_in) == "1";
+    surface_telemetry_generation = system.qa_surface_cache.Begin();
+}
 
-RendererBase::~RendererBase() = default;
+RendererBase::~RendererBase() {
+    if (!surface_telemetry_enabled) {
+        return;
+    }
+    const auto sample = system.qa_surface_cache.Read();
+    if (!sample.available || sample.generation != surface_telemetry_generation) {
+        return;
+    }
+    const auto& c = sample.counters;
+    LOG_INFO(Render, "QA_SURFACE_CACHE_V1 generation={} frame={} new_surfaces={} recycled_surfaces={} "
+                     "custom_replacements={} sentenced_surfaces={} gc_erased_surfaces={} "
+                     "pending_surfaces={} peak_pending_surfaces={} gc_passes={} "
+                     "gc_retained_in_use={} gc_retained_young={} match_hits={} match_misses={}",
+             sample.generation, sample.frame, c.new_surfaces, c.recycled_surfaces,
+             c.custom_replacements, c.sentenced_surfaces, c.gc_erased_surfaces,
+             c.pending_surfaces, c.peak_pending_surfaces, c.gc_passes,
+             c.gc_retained_in_use, c.gc_retained_young, c.match_hits, c.match_misses);
+}
+
+void RendererBase::PublishSurfaceTelemetry(const SurfaceCacheCounters& counters) {
+    if (surface_telemetry_enabled) {
+        system.qa_surface_cache.Publish(surface_telemetry_generation,
+                                        static_cast<u64>(current_frame), counters);
+    }
+}
 
 u32 RendererBase::GetResolutionScaleFactor() {
     const auto graphics_api = Settings::GetWorkingGraphicsAPI();

@@ -203,6 +203,54 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
         return ResultStatus::ErrorSavestate;
     }
 
+    if (qa_state.Pending()) {
+        const auto request = qa_state.Get();
+        if (request.phase == QAStateRequest::Phase::Pending) {
+            if (save_state_request_status != SaveStateStatus::NONE) {
+                qa_state.Finish(request.id, false, "another savestate operation is pending");
+            } else if (std::chrono::steady_clock::now() - request.queued_at >
+                       std::chrono::seconds(5)) {
+                qa_state.Finish(request.id, false, "timed out waiting for a safe savestate point");
+            } else if (kernel && !kernel->AreAsyncOperationsPending()) {
+                if (movie.GetPlayMode() != Movie::PlayMode::None ||
+                    !app_loader || !app_loader->SupportsSaveStates()) {
+                    qa_state.Finish(request.id, false, "savestate unsupported in this session");
+                    return ResultStatus::Success;
+                }
+                if (const auto room = Network::GetRoomMember().lock(); room && room->IsConnected()) {
+                    qa_state.Finish(request.id, false, "disconnect multiplayer before QA savestates");
+                    return ResultStatus::Success;
+                }
+                if (request.load) {
+                    const auto info = GetSaveStateInfo(title_id, 0, request.slot);
+                    if (info.slot != request.slot ||
+                        info.status == SaveStateInfo::ValidationStatus::BuildMismatch) {
+                        qa_state.Finish(request.id, false, "missing or incompatible savestate");
+                        return ResultStatus::Success;
+                    }
+                }
+                qa_input.Clear();
+                try {
+                    if (request.load) {
+                        LoadState(request.slot);
+                    } else {
+                        SaveState(request.slot);
+                    }
+                    qa_state.Finish(request.id, true);
+                } catch (const std::exception& e) {
+                    qa_state.Finish(request.id, false, e.what());
+                    // A partial deserialization may leave the guest invalid. Preserve the
+                    // ordinary frontend error handling instead of silently continuing.
+                    if (request.load) {
+                        status_details = e.what();
+                        return ResultStatus::ErrorSavestate;
+                    }
+                }
+                return ResultStatus::Success;
+            }
+        }
+    }
+
     // All cores should have executed the same amount of ticks. If this is not the case an event was
     // scheduled with a cycles_into_future smaller then the current downcount.
     // So we have to get those cores to the same global time first
@@ -294,6 +342,9 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
 
 bool System::SendSignal(System::Signal signal, u32 param) {
     std::scoped_lock lock{signal_mutex};
+    if (qa_state.Pending() && (signal == Signal::Save || signal == Signal::Load)) {
+        return false;
+    }
     if (current_signal != signal && current_signal != Signal::None) {
         LOG_ERROR(Core, "Unable to {} as {} is ongoing", signal, current_signal);
         return false;
@@ -301,6 +352,15 @@ bool System::SendSignal(System::Signal signal, u32 param) {
     current_signal = signal;
     signal_param = param;
     return true;
+}
+
+std::optional<u64> System::QueueQAState(bool load, u32 slot) {
+    std::scoped_lock lock{signal_mutex};
+    if (!IsPoweredOn() || current_signal != Signal::None || slot == 0 ||
+        slot >= SaveStateSlotCount) {
+        return std::nullopt;
+    }
+    return qa_state.Queue(load, slot);
 }
 
 System::ResultStatus System::SingleStep() {
@@ -746,9 +806,17 @@ void System::RegisterImageInterface(std::shared_ptr<Frontend::ImageInterface> im
 }
 
 void System::Shutdown(bool is_deserializing) {
+    qa_input.Clear();
+    {
+        std::scoped_lock lock{signal_mutex};
+        // Serialize shutdown against new QA request admission.
+        is_powered_on = false;
+        if (!is_deserializing) {
+            qa_state.Cancel();
+        }
+    }
 
     // Shutdown emulation session
-    is_powered_on = false;
 #ifdef ENABLE_SCRIPTING
     // Join RPC workers while all resources they may access still exist.
     rpc_server.reset();

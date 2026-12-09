@@ -221,6 +221,9 @@ void System::SaveState(u32 slot) const {
         file.WriteBytes(buffer.data(), buffer.size()) != buffer.size()) {
         throw std::runtime_error("Could not write to file " + path);
     }
+    if (!file.Close()) {
+        throw std::runtime_error("Could not close savestate file " + path);
+    }
 }
 
 void System::LoadState(u32 slot) {
