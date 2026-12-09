@@ -15,7 +15,8 @@ TEST_CASE("QA frame advance confirms only paused frame boundaries", "[core][qa][
     gate.SetEnabled(true);
     bool first_wait = false;
     bool second_wait = false;
-    std::jthread worker([&] {
+    // Explicit join below keeps this test compatible with Android NDK libc++.
+    std::thread worker([&] {
         first_wait = gate.Wait(true);
         second_wait = gate.Wait(true);
     });
